@@ -1317,7 +1317,7 @@ public class AdBlockHook {
                             try {
                                 View itemView = (View) XposedHelpers.getObjectField(param.args[0], "itemView");
                                 if (itemView != null) {
-                                    handleAdItemView(itemView);
+                                    handleAdItemView(itemView, param.thisObject, param.args[0]);
                                 }
                             } catch (Throwable ignored) {}
                         }
@@ -1353,7 +1353,7 @@ public class AdBlockHook {
                                         try {
                                             View itemView = (View) XposedHelpers.getObjectField(param.args[0], "itemView");
                                             if (itemView != null) {
-                                                handleAdItemView(itemView);
+                                                handleAdItemView(itemView, param.thisObject, param.args[0]);
                                             }
                                         } catch (Throwable ignored) {}
                                     }
@@ -1371,6 +1371,10 @@ public class AdBlockHook {
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<View, int[]>());
 
     private static void handleAdItemView(View itemView) {
+        handleAdItemView(itemView, null, null);
+        }
+
+    private static void handleAdItemView(final View itemView, final Object adapter, final Object viewHolder) {
         try {
             boolean isAd = isAdItem(itemView, 0);
 
@@ -1382,8 +1386,16 @@ public class AdBlockHook {
                         sCollapsedAdViewParams.put(itemView, new int[]{lp.width, lp.height});
                     }
                     lp.width = 0;
-                    lp.height = 0;
+                    lp.height =0;
                     itemView.setLayoutParams(lp);
+                }
+                if (adapter != null && viewHolder != null) {
+                    itemView.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            tryRemoveGridAdItem(itemView, adapter, viewHolder);
+                        }
+                    });
                 }
             } else {
                 // 仅当该 itemView 之前被本模块作为广告折叠过时，在复用时精准还原其原始尺寸与可见性
@@ -1397,6 +1409,48 @@ public class AdBlockHook {
                         itemView.setLayoutParams(lp);
                     }
                 }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void tryRemoveGridAdItem(View itemView, Object adapter, Object viewHolder) {
+        try {
+            if (!(itemView.getParent() instanceof ViewGroup)) return;
+            Object lm = XposedHelpers.callMethod(itemView.getParent(), "getLayoutManager");
+            if (lm == null) return;
+            String lmName = lm.getClass().getName();
+            if (!lmName.contains("GridLayoutManager") && !lmName.contains("StaggeredGridLayoutManager")) {
+                return;
+            }
+            if (!isAdItem(itemView, 0)) return;
+            int pos = ((Integer) XposedHelpers.callMethod(viewHolder, "getAdapterPosition")).intValue();
+            if (pos < 0) return;
+
+            Class<?> cls = adapter.getClass();
+            while (cls != null && cls != Object.class && !cls.getName().startsWith("androidx.recyclerview")) {
+                for (java.lang.reflect.Field f : cls.getDeclaredFields()) {
+                    if (List.class.isAssignableFrom(f.getType())) {
+                        f.setAccessible(true);
+                        Object val = f.get(adapter);
+                        if (val instanceof List) {
+                            List<?> list = (List<?>) val;
+                            if (pos < list.size()) {
+                                if (io.github.ysl_ovo.douyuplus.DouyuPlusConfig.isDebugModeEnabled()) {
+                                    Object itemObj = list.get(pos);
+                                    Log.i(TAG, "[GridAdRemove] adapter=" + adapter.getClass().getName()
+                                            + " field=" + f.getName() + " pos=" + pos + " size=" + list.size()
+                                            + " item=" + (itemObj != null ? itemObj.getClass().getName() : "null"));
+                                }
+                                try {
+                                    list.remove(pos);
+                                    XposedHelpers.callMethod(adapter, "notifyItemRemoved", pos);
+                                    return;
+                                } catch (Throwable ignored) {}
+                            }
+                        }
+                    }
+                }
+                cls = cls.getSuperclass();
             }
         } catch (Throwable ignored) {}
     }
