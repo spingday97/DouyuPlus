@@ -1108,7 +1108,26 @@ public class AdBlockHook {
                     }
                 });
             } catch (Throwable ignored) {}
-
+            // 4. 若广告 View 被异步挂载到网格 RecyclerView 中，在 attach 后尝试从数据源剔除
+            if (className.endsWith(".AdView") || className.contains("AdFollowFakeRoomView") || className.contains("AdShadowRoomCardView")) {
+                try {
+                    XposedHelpers.findAndHookMethod(cls, "onAttachedToWindow", new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                            if (param.thisObject instanceof View) {
+                                final View adView = (View) param.thisObject;
+                                adView.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        tryRemoveGridAdByChild(adView);
+                                    }
+                                });
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
+            
             Log.i(TAG, "Permanently disabled View: " + className);
         } catch (Throwable ignored) {}
     }
@@ -1318,6 +1337,18 @@ public class AdBlockHook {
                                 View itemView = (View) XposedHelpers.getObjectField(param.args[0], "itemView");
                                 if (itemView != null) {
                                     handleAdItemView(itemView, param.thisObject, param.args[0]);
+                                    if (io.github.ysl_ovo.douyuplus.DouyuPlusConfig.isDebugModeEnabled()
+                                            && param.thisObject != null
+                                            && param.thisObject.getClass().getName().toLowerCase().contains("follow")) {
+                                        int pos = -1;
+                                        try {
+                                            pos = ((Integer) XposedHelpers.callMethod(param.args[0], "getAdapterPosition")).intValue();
+                                        } catch (Throwable ignored) {}
+                                        int childCnt = (itemView instanceof ViewGroup) ? ((ViewGroup) itemView).getChildCount() : -1;
+                                        Log.i(TAG, "[FollowBindProbe] adapter=" + param.thisObject.getClass().getName()
+                                                + " pos=" + pos + " view=" + itemView.getClass().getName()
+                                                + " children=" + childCnt + " vis=" + itemView.getVisibility());
+                                    }
                                 }
                             } catch (Throwable ignored) {}
                         }
@@ -1455,6 +1486,63 @@ public class AdBlockHook {
         } catch (Throwable ignored) {}
     }
 
+    private static void tryRemoveGridAdByChild(View child) {
+        try {
+            android.view.ViewParent p = child.getParent();
+            ViewGroup rv = null;
+            while (p instanceof ViewGroup) {
+                if (p.getClass().getName().contains("RecyclerView")) {
+                    rv = (ViewGroup) p;
+                    break;
+                }
+                p = p.getParent();
+            }
+            if (rv == null) return;
+            View itemView = (View) XposedHelpers.callMethod(rv, "findContainingItemView", child);
+            if (itemView == null) return;
+            Object adapter = XposedHelpers.callMethod(rv, "getAdapter");
+            int pos = ((Integer) XposedHelpers.callMethod(rv, "getChildAdapterPosition", itemView)).intValue();
+            if (adapter == null || pos < 0) return;
+            if (io.github.ysl_ovo.douyuplus.DouyuPlusConfig.isDebugModeEnabled()) {
+                Log.i(TAG, "[GridAdAttachProbe] ad=" + child.getClass().getName()
+                        + " adapter=" + adapter.getClass().getName() + " pos=" + pos);
+            }
+            Object lm = XposedHelpers.callMethod(rv, "getLayoutManager");
+            if (lm == null) return;
+            String lmName = lm.getClass().getName();
+            if (!lmName.contains("GridLayoutManager") && !lmName.contains("StaggeredGridLayoutManager")) return;
+            removeItemFromAdapterList(adapter, pos);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void removeItemFromAdapterList(Object adapter, int pos) {
+        Class<?> cls = adapter.getClass();
+        while (cls != null && cls != Object.class && !cls.getName().startsWith("androidx.recyclerview")) {
+            for (java.lang.reflect.Field f : cls.getDeclaredFields()) {
+                if (List.class.isAssignableFrom(f.getType())) {
+                    try {
+                        f.setAccessible(true);
+                        Object val = f.get(adapter);
+                        if (val instanceof List) {
+                            List<?> list = (List<?>) val;
+                            if (pos < list.size()) {
+                                if (io.github.ysl_ovo.douyuplus.DouyuPlusConfig.isDebugModeEnabled()) {
+                                    Object itemObj = list.get(pos);
+                                    Log.i(TAG, "[GridAdRemove] adapter=" + adapter.getClass().getName()
+                                            + " field=" + f.getName() + " pos=" + pos + " size=" + list.size()
+                                            + " item=" + (itemObj != null ? itemObj.getClass().getName() : "null"));
+                                }
+                                list.remove(pos);
+                                XposedHelpers.callMethod(adapter, "notifyItemRemoved", pos);
+                                return;
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+            cls = cls.getSuperclass();
+        }
+    }
     /**
      * 多维深度检测是否为广告卡片：
      * 1. 类名检测：AdShadowRoomCardView, NewHomeAdShadowRoomCardView, AdDynamicCardView, AdView, DyIAdView 等
