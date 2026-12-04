@@ -1338,16 +1338,29 @@ public class AdBlockHook {
                                 if (itemView != null) {
                                     handleAdItemView(itemView, param.thisObject, param.args[0]);
                                     if (io.github.ysl_ovo.douyuplus.DouyuPlusConfig.isDebugModeEnabled()
-                                            && param.thisObject != null
-                                            && param.thisObject.getClass().getName().toLowerCase().contains("follow")) {
-                                        int pos = -1;
-                                        try {
-                                            pos = ((Integer) XposedHelpers.callMethod(param.args[0], "getAdapterPosition")).intValue();
-                                        } catch (Throwable ignored) {}
-                                        int childCnt = (itemView instanceof ViewGroup) ? ((ViewGroup) itemView).getChildCount() : -1;
-                                        Log.i(TAG, "[FollowBindProbe] adapter=" + param.thisObject.getClass().getName()
-                                                + " pos=" + pos + " view=" + itemView.getClass().getName()
-                                                + " children=" + childCnt + " vis=" + itemView.getVisibility());
+                                            && param.thisObject != null) {
+                                        final Object dbgAdapter = param.thisObject;
+                                        final Object dbgVh = param.args[0];
+                                        itemView.post(new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                try {
+                                                    if (!(itemView.getParent() instanceof ViewGroup)) return;
+                                                    Object lm = XposedHelpers.callMethod(itemView.getParent(), "getLayoutManager");
+                                                    if (lm == null) return;
+                                                    String lmName = lm.getClass().getName();
+                                                    if (!lmName.contains("GridLayoutManager") && !lmName.contains("StaggeredGridLayoutManager")) return;
+                                                    int pos = ((Integer) XposedHelpers.callMethod(dbgVh, "getAdapterPosition")).intValue();
+                                                    int h = itemView.getHeight();
+                                                    int childCnt = (itemView instanceof ViewGroup) ? ((ViewGroup) itemView).getChildCount() : -1;
+                                                    if (pos < 8 || h == 0 || childCnt == 0 || itemView.getVisibility() != View.VISIBLE) {
+                                                        Log.i(TAG, "[GridBindProbe] adapter=" + dbgAdapter.getClass().getName()
+                                                                + " pos=" + pos + " h=" + h + " vis=" + itemView.getVisibility()
+                                                                + " children=" + childCnt + " view=" + itemView.getClass().getName());
+                                                    }
+                                                } catch (Throwable ignored) {}
+                                            }
+                                        });
                                     }
                                 }
                             } catch (Throwable ignored) {}
