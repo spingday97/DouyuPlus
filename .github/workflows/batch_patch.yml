@@ -1,0 +1,116 @@
+name: Batch Patch DouyuPlus
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Fix follow tab status bar and remove Watermelon plugin
+        run: |
+          python3 - << 'PYEOF'
+          import pathlib
+
+          ROOT = pathlib.Path('.')
+          PKG = ROOT / 'DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus'
+
+          # 1. HomeTabHook.java: fix status bar overlap without hardcoded resource ID
+          ht_p = PKG / 'hooks/HomeTabHook.java'
+          ht_t = ht_p.read_text(encoding='utf-8')
+          old_block = (
+              '                                // 精确给 AppBarLayout 或 searchBar 增加 topMargin 避开系统状态栏\n'
+              '                                View searchBar = root.findViewById(2131377643); // 0x7f0a3e6b\n'
+              '                                if (searchBar != null) {\n'
+              '                                    View parent = (View) searchBar.getParent();\n'
+              '                                    if (parent != null && parent.getClass().getName().contains("AppBarLayout")) {\n'
+              '                                        ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) parent.getLayoutParams();\n'
+              '                                        if (mlp != null) {\n'
+              '                                            mlp.topMargin = finalStatusBarHeight;\n'
+              '                                            parent.setLayoutParams(mlp);\n'
+              '                                        }\n'
+              '                                    } else {\n'
+              '                                        ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) searchBar.getLayoutParams();\n'
+              '                                        if (mlp != null) {\n'
+              '                                            mlp.topMargin = finalStatusBarHeight;\n'
+              '                                            searchBar.setLayoutParams(mlp);\n'
+              '                                        }\n'
+              '                                    }\n'
+              '                                }'
+          )
+          new_block = (
+              '                                // 精确给 AppBarLayout / searchBar / root 避开系统状态栏（兼容斗鱼版本更新导致的资源 ID 偏移）\n'
+              '                                boolean appliedInset = false;\n'
+              '                                View appBar = findViewByClassName(root, "AppBarLayout");\n'
+              '                                if (appBar != null && appBar.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {\n'
+              '                                    ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) appBar.getLayoutParams();\n'
+              '                                    if (mlp.topMargin < finalStatusBarHeight) {\n'
+              '                                        mlp.topMargin = finalStatusBarHeight;\n'
+              '                                        appBar.setLayoutParams(mlp);\n'
+              '                                    }\n'
+              '                                    appliedInset = true;\n'
+              '                                }\n'
+              '                                if (!appliedInset) {\n'
+              '                                    View searchBar = root.findViewById(2131377643); // 0x7f0a3e6b\n'
+              '                                    if (searchBar != null) {\n'
+              '                                        View parent = (View) searchBar.getParent();\n'
+              '                                        View target = (parent != null && parent.getClass().getName().contains("AppBarLayout"))\n'
+              '                                                ? parent : searchBar;\n'
+              '                                        if (target.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {\n'
+              '                                            ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) target.getLayoutParams();\n'
+              '                                            if (mlp.topMargin < finalStatusBarHeight) {\n'
+              '                                                mlp.topMargin = finalStatusBarHeight;\n'
+              '                                                target.setLayoutParams(mlp);\n'
+              '                                            }\n'
+              '                                            appliedInset = true;\n'
+              '                                        }\n'
+              '                                    }\n'
+              '                                }\n'
+              '                                if (!appliedInset && root.getPaddingTop() < finalStatusBarHeight) {\n'
+              '                                    root.setPadding(\n'
+              '                                            root.getPaddingLeft(),\n'
+              '                                            finalStatusBarHeight,\n'
+              '                                            root.getPaddingRight(),\n'
+              '                                            root.getPaddingBottom()\n'
+              '                                    );\n'
+              '                                }'
+          )
+          assert old_block in ht_t, 'old_block not found in HomeTabHook.java'
+          ht_p.write_text(ht_t.replace(old_block, new_block, 1), encoding='utf-8')
+
+          # 2. HookEntry.java: remove WatermelonHook import & call
+          he_p = PKG / 'HookEntry.java'
+          he_t = he_p.read_text(encoding='utf-8')
+          he_t = he_t.replace('import io.github.ysl_ovo.douyuplus.hooks.WatermelonHook;\n', '')
+          he_t = he_t.replace('        WatermelonHook.hook(lpparam);\n', '')
+          assert 'Watermelon' not in he_t
+          he_p.write_text(he_t, encoding='utf-8')
+
+          # 3. DouyuPlusConfig.java: remove KEY_WATERMELON_SCRIPT & isWatermelonEnabled
+          cfg_p = PKG / 'DouyuPlusConfig.java'
+          cfg_t = cfg_p.read_text(encoding='utf-8')
+          cfg_t = cfg_t.replace('    public static final String KEY_WATERMELON_SCRIPT = "watermelon_script";\n', '')
+          cfg_t = cfg_t.replace('\n    public static boolean isWatermelonEnabled() {\n        return isEnabled(KEY_WATERMELON_SCRIPT, true);\n    }\n', '\n')
+          assert 'WATERMELON' not in cfg_t and 'Watermelon' not in cfg_t
+          cfg_p.write_text(cfg_t, encoding='utf-8')
+
+          # 4. SettingsHook.java: remove watermelon switch row
+          sh_p = PKG / 'hooks/SettingsHook.java'
+          sh_t = sh_p.read_text(encoding='utf-8')
+          sh_t = sh_t.replace('\n        addSwitchRow(activity, root, "合成大西瓜挂机脚本", "打开合成大西瓜活动页时自动注入挂机面板（默认折叠）", DouyuPlusConfig.KEY_WATERMELON_SCRIPT, true);\n', '\n')
+          assert 'WATERMELON' not in sh_t and '西瓜' not in sh_t
+          sh_p.write_text(sh_t, encoding='utf-8')
+          print('All 4 Java files patched successfully')
+          PYEOF
+      - name: Remove Watermelon files and commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git rm -f DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/WatermelonHook.java DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/WatermelonScript.java .github/workflows/batch_patch.yml
+          git add DouyuPlus/
+          git commit -m "fix(home): fix follow tab status bar inset and remove watermelon script"
+          git push
