@@ -276,23 +276,40 @@ public class HomeTabHook {
 
                                 final int finalStatusBarHeight = statusBarHeight;
 
-                                // 精确给 AppBarLayout 或 searchBar 增加 topMargin 避开系统状态栏
-                                View searchBar = root.findViewById(2131377643); // 0x7f0a3e6b
-                                if (searchBar != null) {
-                                    View parent = (View) searchBar.getParent();
-                                    if (parent != null && parent.getClass().getName().contains("AppBarLayout")) {
-                                        ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) parent.getLayoutParams();
-                                        if (mlp != null) {
-                                            mlp.topMargin = finalStatusBarHeight;
-                                            parent.setLayoutParams(mlp);
-                                        }
-                                    } else {
-                                        ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) searchBar.getLayoutParams();
-                                        if (mlp != null) {
-                                            mlp.topMargin = finalStatusBarHeight;
-                                            searchBar.setLayoutParams(mlp);
+                                // 精确给 AppBarLayout / searchBar / root 避开系统状态栏（兼容斗鱼版本更新导致的资源 ID 偏移）
+                                boolean appliedInset = false;
+                                View appBar = findViewByClassName(root, "AppBarLayout");
+                                if (appBar != null && appBar.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+                                    ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) appBar.getLayoutParams();
+                                    if (mlp.topMargin < finalStatusBarHeight) {
+                                        mlp.topMargin = finalStatusBarHeight;
+                                        appBar.setLayoutParams(mlp);
+                                    }
+                                    appliedInset = true;
+                                }
+                                if (!appliedInset) {
+                                    View searchBar = root.findViewById(2131377643); // 0x7f0a3e6b
+                                    if (searchBar != null) {
+                                        View parent = (View) searchBar.getParent();
+                                        View target = (parent != null && parent.getClass().getName().contains("AppBarLayout"))
+                                                ? parent : searchBar;
+                                        if (target.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+                                            ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) target.getLayoutParams();
+                                            if (mlp.topMargin < finalStatusBarHeight) {
+                                                mlp.topMargin = finalStatusBarHeight;
+                                                target.setLayoutParams(mlp);
+                                            }
+                                            appliedInset = true;
                                         }
                                     }
+                                }
+                                if (!appliedInset && root.getPaddingTop() < finalStatusBarHeight) {
+                                    root.setPadding(
+                                            root.getPaddingLeft(),
+                                            finalStatusBarHeight,
+                                            root.getPaddingRight(),
+                                            root.getPaddingBottom()
+                                    );
                                 }
 
                                 // 延时稳定选中「直播中」(index 1)
