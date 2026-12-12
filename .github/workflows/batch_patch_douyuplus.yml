@@ -1,0 +1,386 @@
+name: Batch Patch DouyuPlus
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply 4 Xingzhi optimizations
+        run: |
+          python3 - << 'PYEOF'
+          def patch_file(path, replacements):
+              with open(path, 'r', encoding='utf-8') as f:
+                  src = f.read()
+              for old, new in replacements:
+                  if new in src:
+                      print(f'SKIP (already applied) in {path}')
+                      continue
+                  assert old in src, f'ANCHOR NOT FOUND in {path}'
+                  assert src.count(old) == 1, f'ANCHOR NOT UNIQUE in {path}'
+                  src = src.replace(old, new, 1)
+              with open(path, 'w', encoding='utf-8') as f:
+                  f.write(src)
+              print(f'PATCHED {path}')
+
+          BASE = 'DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/'
+
+          # 1. AiStrengthenHook: 在 11921577 房间自动暂停 SGSR/CAS 锐化
+          patch_file(BASE + 'AiStrengthenHook.java', [
+              ('if (!sUserManuallyDisabled && DouyuPlusConfig.isAiStrengthenEnabled()) {',
+               'if (!sUserManuallyDisabled && !XingzhiHook.isInXingzhiRoom() && DouyuPlusConfig.isAiStrengthenEnabled()) {'),
+              ('if (!sUserManuallyDisabled && DouyuPlusConfig.isAiStrengthenEnabled() && !enable) {',
+               'if (XingzhiHook.isInXingzhiRoom()) {\n                        param.args[0] = false;\n                        enable = false;\n                    } else if (!sUserManuallyDisabled && DouyuPlusConfig.isAiStrengthenEnabled() && !enable) {'),
+              ('if (sUserManuallyDisabled || !DouyuPlusConfig.isAiStrengthenEnabled()) {',
+               'if (sUserManuallyDisabled || XingzhiHook.isInXingzhiRoom() || !DouyuPlusConfig.isAiStrengthenEnabled()) {'),
+          ])
+
+          # 2. XingzhiRenderer: 宽屏横屏 16:9 居中 autoFit 自动探测
+          patch_file(BASE + 'XingzhiRenderer.java', [
+              ('''    public static final class DrawResult {
+                  public final String issue;
+                  public final String id;
+                  public final int width;
+                  public final int height;
+
+                  public DrawResult(String issue, String id, int width, int height) {
+                      this.issue = issue;
+                      this.id = id;
+                      this.width = width;
+                      this.height = height;
+                  }
+              }'''.replace('\n          ', '\n'),
+               '''    public static final class DrawResult {
+                  public final String issue;
+                  public final String id;
+                  public final int width;
+                  public final int height;
+                  public final boolean autoFit;
+
+                  public DrawResult(String issue, String id, int width, int height) {
+                      this(issue, id, width, height, false);
+                  }
+
+                  public DrawResult(String issue, String id, int width, int height, boolean autoFit) {
+                      this.issue = issue;
+                      this.id = id;
+                      this.width = width;
+                      this.height = height;
+                      this.autoFit = autoFit;
+                  }
+              }'''.replace('\n          ', '\n')),
+              ('''            float ax = cropX * bw;
+                      float ay = cropY * bh;
+                      float aw = cropW * bw;
+                      float ah = cropH * bh;
+
+                      GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                      GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0);
+
+                      GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+                      GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                              GLES30.GL_TEXTURE_2D, markerTex, 0);
+                      GLES30.glViewport(0, 0, 80, 1);
+                      GLES30.glUseProgram(sampleProg.program);
+                      GLES30.glUniform2f(sampleProg.uSize, 80f, 1f);
+                      GLES30.glUniform4f(sampleProg.uArea, ax, ay, aw, ah);
+                      GLES30.glUniform1f(sampleProg.uSplit, 0f);
+                      GLES30.glUniform1f(sampleProg.uInset, 0f);
+                      GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                      GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+
+                      markerBuf.rewind();
+                      GLES30.glReadPixels(0, 0, 80, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, markerBuf);
+                      markerBuf.rewind();
+                      markerBuf.get(rowBytes);
+
+                      List<byte[]> codes = new ArrayList<>(2);
+                      boolean detected = false;
+                      for (int half = 0; half < 2; half++) {
+                          byte[] data = new byte[5];
+                          int hi = 0, lo = 0;
+                          boolean clear = true;
+                          for (int i = 0; i < 40; i++) {
+                              int j = (half * 40 + i) * 4;
+                              int avg = ((rowBytes[j] & 0xFF) + (rowBytes[j + 1] & 0xFF) + (rowBytes[j + 2] & 0xFF)) / 3;
+                              if (avg > 84 && avg < 171) clear = false;
+                              if (avg >= 128) {
+                                  data[i >> 3] |= (byte) (128 >> (i % 8));
+                                  hi++;
+                              } else {
+                                  lo++;
+                              }
+                          }
+                          if (!clear || hi == 0 || lo == 0) continue;
+                          detected = true;
+                          String id = toHex(data);
+                          wantIds.add(id);
+                          if (tables.containsKey(id)) {
+                              codes.add(data);
+                          }
+                      }'''.replace('\n          ', '\n'),
+               '''            float ax = cropX * bw;
+                      float ay = cropY * bh;
+                      float aw = cropW * bw;
+                      float ah = cropH * bh;
+                      boolean usedAutoFit = false;
+
+                      GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                      GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0);
+
+                      List<byte[]> codes = new ArrayList<>(2);
+                      boolean detected = probeMarker(ax, ay, aw, ah, tables, wantIds, codes);
+
+                      if (codes.isEmpty() && !detected && (cropW < 0.99f || cropH < 0.99f)
+                              && Math.abs(bw - bh * 16f / 9f) > 4f) {
+                          float fitW = Math.min(bw, bh * 16f / 9f);
+                          float fitH = Math.min(bh, bw * 9f / 16f);
+                          float fitX = (bw - fitW) * 0.5f;
+                          float fitY = (bh - fitH) * 0.5f;
+                          float altAx = fitX + cropX * fitW;
+                          float altAy = fitY + cropY * fitH;
+                          float altAw = cropW * fitW;
+                          float altAh = cropH * fitH;
+                          List<byte[]> altCodes = new ArrayList<>(2);
+                          boolean altDetected = probeMarker(altAx, altAy, altAw, altAh, tables, wantIds, altCodes);
+                          if (!altCodes.isEmpty() || altDetected) {
+                              ax = altAx;
+                              ay = altAy;
+                              aw = altAw;
+                              ah = altAh;
+                              codes = altCodes;
+                              detected = altDetected;
+                              usedAutoFit = true;
+                          }
+                      }'''.replace('\n          ', '\n')),
+              ('            return new DrawResult(null, id, outW, outH);',
+               '            return new DrawResult(null, id, outW, outH, usedAutoFit);'),
+              ('    private static String toHex(byte[] bytes) {',
+               '''    private boolean probeMarker(float ax, float ay, float aw, float ah,
+                                          Map<String, byte[]> tables, Set<String> wantIds, List<byte[]> outCodes) {
+                  GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+                  GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                          GLES30.GL_TEXTURE_2D, markerTex, 0);
+                  GLES30.glViewport(0, 0, 80, 1);
+                  GLES30.glUseProgram(sampleProg.program);
+                  GLES30.glUniform2f(sampleProg.uSize, 80f, 1f);
+                  GLES30.glUniform4f(sampleProg.uArea, ax, ay, aw, ah);
+                  GLES30.glUniform1f(sampleProg.uSplit, 0f);
+                  GLES30.glUniform1f(sampleProg.uInset, 0f);
+                  GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                  GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                  GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+
+                  markerBuf.rewind();
+                  GLES30.glReadPixels(0, 0, 80, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, markerBuf);
+                  markerBuf.rewind();
+                  markerBuf.get(rowBytes);
+
+                  boolean detected = false;
+                  for (int half = 0; half < 2; half++) {
+                      byte[] data = new byte[5];
+                      int hi = 0, lo = 0;
+                      boolean clear = true;
+                      for (int i = 0; i < 40; i++) {
+                          int j = (half * 40 + i) * 4;
+                          int avg = ((rowBytes[j] & 0xFF) + (rowBytes[j + 1] & 0xFF) + (rowBytes[j + 2] & 0xFF)) / 3;
+                          if (avg > 84 && avg < 171) clear = false;
+                          if (avg >= 128) {
+                              data[i >> 3] |= (byte) (128 >> (i % 8));
+                              hi++;
+                          } else {
+                              lo++;
+                          }
+                      }
+                      if (!clear || hi == 0 || lo == 0) continue;
+                      detected = true;
+                      String id = toHex(data);
+                      wantIds.add(id);
+                      if (tables.containsKey(id)) {
+                          outCodes.add(data);
+                      }
+                  }
+                  return detected;
+              }
+
+              private static String toHex(byte[] bytes) {'''.replace('\n          ', '\n')),
+          ])
+
+          # 3. XingzhiHook: 裁剪拷贝降发热 + 30fps + 16:9 自动对齐 + 半透明胶囊 + PiP 自动隐藏
+          patch_file(BASE + 'XingzhiHook.java', [
+              ('import android.graphics.Bitmap;',
+               'import android.graphics.Bitmap;\nimport android.graphics.Rect;'),
+              ('    private static Session sSession;',
+               '    private static volatile boolean sInXingzhiRoom = false;\n    private static Session sSession;\n\n    public static boolean isInXingzhiRoom() {\n        return sInXingzhiRoom && DouyuPlusConfig.isXingzhiEnabled();\n    }'),
+              ('        if (TARGET_RID.equals(rid)) {\n            if (sSession != null && sSession.isFor(act)) {',
+               '        if (TARGET_RID.equals(rid)) {\n            sInXingzhiRoom = true;\n            if (sSession != null && sSession.isFor(act)) {'),
+              ('        } else {\n            if (sSession != null && sSession.isFor(act)) {\n                sSession.detach();\n                sSession = null;\n            }\n        }',
+               '        } else {\n            sInXingzhiRoom = false;\n            if (sSession != null && sSession.isFor(act)) {\n                sSession.detach();\n                sSession = null;\n            }\n        }'),
+              ('        private volatile float cropX = 0f, cropY = 0f, cropW = 0f, cropH = 0f;\n        private volatile boolean hasCrop = false;',
+               '        private volatile float cropX = 0f, cropY = 0f, cropW = 0f, cropH = 0f;\n        private volatile boolean hasCrop = false;\n        private volatile boolean useAutoFit16x9 = false;\n        private volatile boolean captureCropped = false;'),
+              ('                if (!paused) {\n                    maybePoll();\n                    if (hasCrop && System.currentTimeMillis() < goodUntil) {\n                        ensureVideoAttached();\n                    }\n                }',
+               '                Activity pipAct = actRef.get();\n                if (pipAct != null && panelRoot != null) {\n                    boolean inPip = pipAct.isInPictureInPictureMode();\n                    int wantVis = inPip ? View.GONE : View.VISIBLE;\n                    if (panelRoot.getVisibility() != wantVis) {\n                        panelRoot.setVisibility(wantVis);\n                    }\n                }\n                if (!paused) {\n                    maybePoll();\n                    if (hasCrop && System.currentTimeMillis() < goodUntil) {\n                        ensureVideoAttached();\n                    }\n                }'),
+              ('                sMain.postDelayed(this, 20);',
+               '                sMain.postDelayed(this, 33);'),
+              ('            if (panelRoot != null && act != null) {\n                ViewGroup.LayoutParams lp = panelRoot.getLayoutParams();\n                if (lp != null) {\n                    lp.width = value ? ViewGroup.LayoutParams.WRAP_CONTENT : dp(act, 240);\n                    panelRoot.setLayoutParams(lp);\n                }\n            }',
+               '            if (panelRoot != null && act != null) {\n                ViewGroup.LayoutParams lp = panelRoot.getLayoutParams();\n                if (lp != null) {\n                    lp.width = value ? ViewGroup.LayoutParams.WRAP_CONTENT : dp(act, 240);\n                    panelRoot.setLayoutParams(lp);\n                }\n                panelRoot.setAlpha(value && active ? 0.32f : 1.0f);\n            }'),
+              ('            int left = (vLoc[0] - pLoc[0]) + Math.round(cropX * vw);\n            int top = (vLoc[1] - pLoc[1]) + Math.round(cropY * vh);\n            int w = Math.max(1, Math.round(cropW * vw));\n            int h = Math.max(1, Math.round(cropH * vh));',
+               '            float contentW = vw;\n            float contentH = vh;\n            float offX = 0f;\n            float offY = 0f;\n            if (useAutoFit16x9 && Math.abs(vw - vh * 16f / 9f) > 4f) {\n                contentW = Math.min(vw, vh * 16f / 9f);\n                contentH = Math.min(vh, vw * 9f / 16f);\n                offX = (vw - contentW) * 0.5f;\n                offY = (vh - contentH) * 0.5f;\n            }\n            int left = (vLoc[0] - pLoc[0]) + Math.round(offX + cropX * contentW);\n            int top = (vLoc[1] - pLoc[1]) + Math.round(offY + cropY * contentH);\n            int w = Math.max(1, Math.round(cropW * contentW));\n            int h = Math.max(1, Math.round(cropH * contentH));'),
+              ('''            int targetW = vw;
+                      int targetH = vh;
+                      // 按原画 1920 宽抓取 Surface 原始缓冲，避免竖屏降采样导致瓦片边缘串色和同步条模糊
+                      if (vw >= vh) {
+                          targetW = 1920;
+                          targetH = Math.max(1, Math.round(1920f * vh / vw));
+                      } else if (targetH < 1080) {
+                          targetH = 1080;
+                          targetW = Math.max(1, Math.round(1080f * vw / vh));
+                      }
+                      if (captureBitmap == null || captureBitmap.isRecycled()
+                              || captureBitmap.getWidth() != targetW || captureBitmap.getHeight() != targetH) {
+                          if (captureBitmap != null && !captureBitmap.isRecycled()) captureBitmap.recycle();
+                          captureBitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
+                      }
+
+                      final Bitmap bmp = captureBitmap;
+                      frameInFlight = true;
+
+                      if (trackedVideoView instanceof SurfaceView) {
+                          SurfaceView sv = (SurfaceView) trackedVideoView;
+                          Surface surface = sv.getHolder() != null ? sv.getHolder().getSurface() : null;
+                          if (surface == null || !surface.isValid()) {
+                              frameInFlight = false;
+                              return;
+                          }
+                          try {
+                              PixelCopy.request(sv, bmp, copyResult -> {
+                                  if (copyResult == PixelCopy.SUCCESS && !detached && !paused) {
+                                      glHandler.post(() -> renderCaptured(bmp));
+                                  } else {
+                                      frameInFlight = false;
+                                  }
+                              }, copyHandler);
+                          } catch (Throwable t) {
+                              frameInFlight = false;
+                          }'''.replace('\n          ', '\n'),
+               '''            Rect copyRect = null;
+                      int targetW = vw;
+                      int targetH = vh;
+                      if (trackedVideoView instanceof SurfaceView) {
+                          SurfaceView sv = (SurfaceView) trackedVideoView;
+                          Rect sf = sv.getHolder() != null ? sv.getHolder().getSurfaceFrame() : null;
+                          if (!useAutoFit16x9 && sf != null && sf.width() >= 960 && sf.height() >= 540
+                                  && Math.abs(sf.width() - sf.height() * 16f / 9f) < 8f) {
+                              int sx = Math.max(0, (int) Math.floor(cropX * sf.width()));
+                              int sy = Math.max(0, (int) Math.floor(cropY * sf.height()));
+                              int ex = Math.min(sf.width(), (int) Math.ceil((cropX + cropW) * sf.width()));
+                              int ey = Math.min(sf.height(), (int) Math.ceil((cropY + cropH) * sf.height()));
+                              if (ex - sx >= 240 && ey - sy >= 135) {
+                                  copyRect = new Rect(sx, sy, ex, ey);
+                                  targetW = ex - sx;
+                                  targetH = ey - sy;
+                              }
+                          }
+                      }
+                      if (copyRect == null) {
+                          if (vw >= vh) {
+                              targetW = 1920;
+                              targetH = Math.max(1, Math.round(1920f * vh / vw));
+                          } else if (targetH < 1080) {
+                              targetH = 1080;
+                              targetW = Math.max(1, Math.round(1080f * vw / vh));
+                          }
+                      }
+                      captureCropped = (copyRect != null);
+                      if (captureBitmap == null || captureBitmap.isRecycled()
+                              || captureBitmap.getWidth() != targetW || captureBitmap.getHeight() != targetH) {
+                          if (captureBitmap != null && !captureBitmap.isRecycled()) captureBitmap.recycle();
+                          captureBitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
+                      }
+
+                      final Bitmap bmp = captureBitmap;
+                      final boolean isCropped = captureCropped;
+                      frameInFlight = true;
+
+                      if (trackedVideoView instanceof SurfaceView) {
+                          SurfaceView sv = (SurfaceView) trackedVideoView;
+                          Surface surface = sv.getHolder() != null ? sv.getHolder().getSurface() : null;
+                          if (surface == null || !surface.isValid()) {
+                              frameInFlight = false;
+                              return;
+                          }
+                          try {
+                              PixelCopy.OnPixelCopyFinishedListener listener = copyResult -> {
+                                  if (copyResult == PixelCopy.SUCCESS && !detached && !paused) {
+                                      glHandler.post(() -> renderCaptured(bmp, isCropped));
+                                  } else {
+                                      frameInFlight = false;
+                                  }
+                              };
+                              if (copyRect != null) {
+                                  PixelCopy.request(sv, copyRect, bmp, listener, copyHandler);
+                              } else {
+                                  PixelCopy.request(sv, bmp, listener, copyHandler);
+                              }
+                          } catch (Throwable t) {
+                              frameInFlight = false;
+                          }'''.replace('\n          ', '\n')),
+              ('glHandler.post(() -> renderCaptured(bmp));',
+               'glHandler.post(() -> renderCaptured(bmp, false));'),
+              ('''        private void renderCaptured(Bitmap bmp) {
+                      try {
+                          if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
+                          wantIds.clear();
+                          XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds);
+                          if (info.issue == null) {
+                              lastOkAt = System.currentTimeMillis();
+                              sMain.post(() -> {
+                                  if (detached || overlayView == null) return;
+                                  if (overlayView.getAlpha() < 1f) {
+                                      overlayView.setAlpha(1f);
+                                      positionOverlay();
+                                  }
+                                  if (!active) {
+                                      setCollapsed(true);
+                                      active = true;
+                                  }'''.replace('\n          ', '\n'),
+               '''        private void renderCaptured(Bitmap bmp, boolean isCropped) {
+                      try {
+                          if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
+                          wantIds.clear();
+                          XingzhiRenderer.DrawResult info = isCropped
+                                  ? renderer.draw(bmp, 0f, 0f, 1f, 1f, tables, wantIds)
+                                  : renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds);
+                          if (info.issue == null) {
+                              lastOkAt = System.currentTimeMillis();
+                              if (!isCropped && info.autoFit != useAutoFit16x9) {
+                                  useAutoFit16x9 = info.autoFit;
+                                  sMain.post(this::positionOverlay);
+                              }
+                              sMain.post(() -> {
+                                  if (detached || overlayView == null) return;
+                                  if (overlayView.getAlpha() < 1f) {
+                                      overlayView.setAlpha(1f);
+                                      positionOverlay();
+                                  }
+                                  if (!active) {
+                                      active = true;
+                                      setCollapsed(true);
+                                  }'''.replace('\n          ', '\n')),
+              ('        void detach() {\n            detached = true;',
+               '        void detach() {\n            detached = true;\n            sInXingzhiRoom = false;'),
+          ])
+          PYEOF
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git rm -f .github/workflows/batch_patch_douyuplus.yml || true
+          git add -A
+          git diff --cached --quiet || git commit -m "perf(xingzhi): add 16:9 autoFit, room-scoped SGSR bypass, cropped PixelCopy, translucent pill & PiP"
+          git push
