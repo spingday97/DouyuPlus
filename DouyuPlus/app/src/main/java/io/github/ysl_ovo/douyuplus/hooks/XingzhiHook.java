@@ -280,7 +280,7 @@ public class XingzhiHook {
         private Button enhanceBtn;
         private TextView stateTv;
         private TextView diagTv;
-        private volatile boolean preserveDetail = true;
+        private volatile int detailMode = 1; // 0=字幕极清, 1=清晰优先(2.3默认), 2=接缝柔和
 
         private TextureView overlayView;
         private TextView coverView;
@@ -292,7 +292,7 @@ public class XingzhiHook {
         private HandlerThread copyThread;
         private Handler copyHandler;
         private final XingzhiRenderer renderer = new XingzhiRenderer();
-        private Bitmap captureBitmap;
+        private final Bitmap[] capturePool = new Bitmap[2];
         private final int[] vLoc = new int[2];
         private final int[] pLoc = new int[2];
 
@@ -307,7 +307,8 @@ public class XingzhiHook {
         private volatile boolean collapsed = false;
         private volatile boolean detached = false;
         private volatile boolean paused = false;
-        private volatile boolean frameInFlight = false;
+        private volatile boolean copyInFlight = false;
+        private volatile int glBusySlot = -1;
 
         private volatile float cropX = 0f, cropY = 0f, cropW = 0f, cropH = 0f;
         private volatile boolean hasCrop = false;
@@ -428,7 +429,8 @@ public class XingzhiHook {
         void resumeCapture() {
             if (detached) return;
             paused = false;
-            frameInFlight = false;
+            copyInFlight = false;
+            glBusySlot = -1;
             if (coverView != null) coverView.setVisibility(View.VISIBLE);
             nextPollAt = 0;
             sMain.removeCallbacks(frameTicker);
@@ -583,8 +585,9 @@ public class XingzhiHook {
             LinearLayout gridRow1 = makeRow(act);
             sharpnessBtn = makeChipBtn(act, "清晰优先", "#F2F7F5", Color.parseColor("#154737"));
             sharpnessBtn.setOnClickListener(v -> {
-                preserveDetail = !preserveDetail;
-                sharpnessBtn.setText(preserveDetail ? "清晰优先" : "接缝柔和");
+                detailMode = (detailMode + 1) % 3;
+                String label = (detailMode == 0) ? "字幕极清" : (detailMode == 1 ? "清晰优先" : "接缝柔和");
+                sharpnessBtn.setText(label);
             });
             gridRow1.addView(sharpnessBtn, chipLp(act, 0));
 
@@ -1359,7 +1362,7 @@ public class XingzhiHook {
         }
 
         private void captureAndDraw() {
-            if (frameInFlight || trackedVideoView == null || detached) return;
+            if (copyInFlight || trackedVideoView == null || detached) return;
             int vw = trackedVideoView.getWidth();
             int vh = trackedVideoView.getHeight();
             if (vw < 240 || vh < 135) return;
@@ -1377,10 +1380,11 @@ public class XingzhiHook {
                 targetH = shortEdge;
                 targetW = Math.max(1, Math.round((float) shortEdge * vw / vh));
             }
-            if (captureBitmap == null || captureBitmap.isRecycled()
-                    || captureBitmap.getWidth() != targetW || captureBitmap.getHeight() != targetH) {
-                final Bitmap oldBmp = captureBitmap;
-                captureBitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
+            final int slot = (glBusySlot == 0) ? 1 : 0;
+            if (capturePool[slot] == null || capturePool[slot].isRecycled()
+                    || capturePool[slot].getWidth() != targetW || capturePool[slot].getHeight() != targetH) {
+                final Bitmap oldBmp = capturePool[slot];
+                capturePool[slot] = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
                 if (oldBmp != null && !oldBmp.isRecycled()) {
                     glHandler.post(() -> {
                         if (!oldBmp.isRecycled()) oldBmp.recycle();
@@ -1388,52 +1392,56 @@ public class XingzhiHook {
                 }
             }
 
-            final Bitmap bmp = captureBitmap;
-            frameInFlight = true;
+            final Bitmap bmp = capturePool[slot];
+            copyInFlight = true;
 
             if (trackedVideoView instanceof SurfaceView) {
                 SurfaceView sv = (SurfaceView) trackedVideoView;
                 Surface surface = sv.getHolder() != null ? sv.getHolder().getSurface() : null;
                 if (surface == null || !surface.isValid()) {
-                    frameInFlight = false;
+                    copyInFlight = false;
                     return;
                 }
                 try {
                     PixelCopy.request(sv, bmp, copyResult -> {
-                        if (copyResult == PixelCopy.SUCCESS && !detached && !paused) {
-                            glHandler.post(() -> renderCaptured(bmp));
-                        } else {
-                            frameInFlight = false;
+                        copyInFlight = false;
+                        if (copyResult == PixelCopy.SUCCESS && !detached && !paused && glBusySlot == -1) {
+                            glBusySlot = slot;
+                            glHandler.post(() -> renderCaptured(bmp, slot));
                         }
                     }, copyHandler);
                 } catch (Throwable t) {
-                    frameInFlight = false;
+                    copyInFlight = false;
                 }
             } else if (trackedVideoView instanceof TextureView) {
                 try {
                     TextureView tv = (TextureView) trackedVideoView;
                     if (!tv.isAvailable()) {
-                        frameInFlight = false;
+                        copyInFlight = false;
                         return;
                     }
                     tv.getBitmap(bmp);
-                    glHandler.post(() -> renderCaptured(bmp));
+                    copyInFlight = false;
+                    if (glBusySlot == -1) {
+                        glBusySlot = slot;
+                        glHandler.post(() -> renderCaptured(bmp, slot));
+                    }
                 } catch (Throwable t) {
-                    frameInFlight = false;
+                    copyInFlight = false;
                 }
             } else {
-                frameInFlight = false;
+                copyInFlight = false;
             }
         }
 
-        private void renderCaptured(Bitmap bmp) {
+        private void renderCaptured(Bitmap bmp, int slot) {
             try {
                 if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
                 final String sk = sessionKey;
-                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail, regions, sk, DouyuPlusConfig.isXingzhiEnhanceEnabled());
+                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, detailMode, regions, sk, DouyuPlusConfig.isXingzhiEnhanceEnabled());
                 handleDrawResult(info);
             } finally {
-                frameInFlight = false;
+                if (glBusySlot == slot) glBusySlot = -1;
             }
         }
 
@@ -1673,9 +1681,11 @@ public class XingzhiHook {
             }
             glHandler.post(() -> {
                 renderer.release();
-                if (captureBitmap != null && !captureBitmap.isRecycled()) {
-                    captureBitmap.recycle();
-                    captureBitmap = null;
+                for (int i = 0; i < capturePool.length; i++) {
+                    if (capturePool[i] != null && !capturePool[i].isRecycled()) {
+                        capturePool[i].recycle();
+                        capturePool[i] = null;
+                    }
                 }
                 glThread.quitSafely();
             });

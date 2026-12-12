@@ -124,19 +124,31 @@ public class XingzhiRenderer {
             + "  if((m.b&1)!=0) q=q.yx;\n"
             + "  vec2 base=area.xy+vec2(0.,area.w/45.)+vec2(m.xy)*tile;\n"
             + "  vec2 at=base+clamp(q*tile,vec2(guard),tile-guard);\n"
-            + "  vec2 lo=ceil(base+vec2(guard));\n"
-            + "  vec2 hi=max(lo,floor(base+tile-vec2(1.+guard)));\n"
             + "  int k=m.a%6;\n"
             + "  int inv=m.a+(k==1?1:(k==2?-1:0));\n"
-            + "  vec3 c=permute(sampleTileBicubic(at,lo,hi),inv);\n"
+            + "  bool exact1to1=abs(size.x-area.z)<64.&&abs(size.y-area.w)<64.;\n"
+            + "  vec3 c;\n"
+            + "  if(exact1to1||(!filterEdge&&guard>0.&&guard<1.2)){\n"
+            + "    c=permute(sampleFrame(at),inv);\n"
+            + "  }else{\n"
+            + "    vec2 lo=ceil(base+vec2(guard));\n"
+            + "    vec2 hi=max(lo,floor(base+tile-vec2(1.+guard)));\n"
+            + "    c=permute(sampleTileBicubic(at,lo,hi),inv);\n"
+            + "  }\n"
             + "  if(filterEdge&&adjust.z>0.){\n"
-            + "    float deep=min(guard+1.8,0.42*min(tile.x,tile.y));\n"
-            + "    vec2 dlo=ceil(base+vec2(deep));\n"
-            + "    vec2 dhi=max(dlo,floor(base+tile-vec2(1.+deep)));\n"
-            + "    vec3 inner=permute(sampleTileBilinear(base+clamp(q*tile,vec2(deep),tile-deep),dlo,dhi),inv);\n"
-            + "    float flatRegion=1.-smoothstep(.022,.085,contrast(c,inner));\n"
-            + "    float dark=1.-smoothstep(.15,.55,dot(c,luma));\n"
-            + "    c=mix(c,inner,flatRegion*adjust.z*(.42+.45*dark));\n"
+            + "    float deep=min(guard+1.6,0.4*min(tile.x,tile.y));\n"
+            + "    vec2 innerAt=base+clamp(q*tile,vec2(deep),tile-deep);\n"
+            + "    vec3 inner;\n"
+            + "    if(exact1to1){\n"
+            + "      inner=permute(sampleFrame(innerAt),inv);\n"
+            + "    }else{\n"
+            + "      vec2 dlo=ceil(base+vec2(deep));\n"
+            + "      vec2 dhi=max(dlo,floor(base+tile-vec2(1.+deep)));\n"
+            + "      inner=permute(sampleTileBilinear(innerAt,dlo,dhi),inv);\n"
+            + "    }\n"
+            + "    float flatRegion=1.-smoothstep(.018,.075,contrast(c,inner));\n"
+            + "    float dark=1.-smoothstep(.12,.55,dot(c,luma));\n"
+            + "    c=mix(c,inner,flatRegion*adjust.z*(.35+.4*dark));\n"
             + "  }\n"
             + "  return c;\n"
             + "}\n"
@@ -168,7 +180,7 @@ public class XingzhiRenderer {
             + "  vec2 d=min(q,1.-q)*tile;\n"
             + "  float gap=min(d.x,d.y);\n"
             + "  float extra=smoothstep(.6,1.,adjust.y);\n"
-            + "  float g=min(2.8+extra*1.1,0.28*min(tile.x,tile.y));\n"
+            + "  float g=min(2.5+extra*.65,0.24*min(tile.x,tile.y));\n"
             + "  if(gap>=g||max(adjust.y,adjust.z)==0.){\n"
             + "    vec3 c=restoreTile(block,q,tile,0.,false);\n"
             + "    if(adjust.x>0.&&gap>max(2.5,g))c=sharpenTile(block,q,tile,c);\n"
@@ -192,11 +204,10 @@ public class XingzhiRenderer {
             + "    if(blend.x>0.)row=mix(row,restoreTile(adj,1.-q,tile,g,true),blend.x);\n"
             + "    c=mix(c,row,blend.y);\n"
             + "  }\n"
-            + "  vec3 nearEdge=restoreTile(block,q,tile,min(g,1.45),false);\n"
+            + "  vec3 nearEdge=restoreTile(block,q,tile,min(g,1.0),false);\n"
             + "  vec3 diff=nearEdge-c;\n"
             + "  float dy=dot(diff,luma);\n"
-            + "  float flatMask=smoothstep(.035,.12,delta);\n"
-            + "  float stroke=max(smoothstep(.075,.18,delta),smoothstep(.28,.42,abs(dy))*flatMask);\n"
+            + "  float stroke=max(smoothstep(.075,.18,delta),smoothstep(.22,.33,abs(dy)));\n"
             + "  float tint=adjust.z*(1.-smoothstep(.04,.16,delta))*smoothstep(.02,.12,peak(abs(diff-dy)));\n"
             + "  nearEdge-=tint*(diff-dy);\n"
             + "  c=mix(c,nearEdge,stroke*(preserve>0. ? .96 : .78)*(1.-extra*.22));\n"
@@ -217,6 +228,7 @@ public class XingzhiRenderer {
             + "uniform vec2 size, origin;\n"
             + "uniform float enhance;\n"
             + "out vec4 pixel;\n"
+            + "float peak3(vec3 v){return max(max(v.r,v.g),v.b);}\n"
             + "vec3 rgb2ycc(vec3 c){\n"
             + "  float y=dot(c,vec3(0.2126,0.7152,0.0722));\n"
             + "  return vec3(y,(c.b-y)*0.5389,(c.r-y)*0.6350);\n"
@@ -243,7 +255,7 @@ public class XingzhiRenderer {
             + "  vec3 h=texelFetch(frame,clamp(p+ivec2(0,1),ivec2(0),dim-1),0).rgb;\n"
             + "  float ye=dot(e,vec3(0.2126,0.7152,0.0722));\n"
             + "  float darkMask=1.-smoothstep(0.06,0.26,ye);\n"
-            + "  // 1. Pure luma-guided 4:2:0 chroma sharpening (Y luma 100% untouched so subtitles stay razor-sharp)\n"
+            + "  // 1. Pure luma-guided 4:2:0 chroma sharpening (Y luma 100% untouched)\n"
             + "  vec3 yE=rgb2ycc(e); vec3 yB=rgb2ycc(b); vec3 yD=rgb2ycc(d); vec3 yF=rgb2ycc(f); vec3 yH=rgb2ycc(h);\n"
             + "  float cInv=1./(0.03*0.03);\n"
             + "  float lB=exp(-(yB.x-yE.x)*(yB.x-yE.x)*cInv);\n"
@@ -254,21 +266,35 @@ public class XingzhiRenderer {
             + "  vec2 avgCC=(yB.yz+yD.yz+yF.yz+yH.yz)*0.25;\n"
             + "  vec2 sharpCC=clamp(guidedCC+(guidedCC-avgCC)*0.35,vec2(-0.5),vec2(0.5));\n"
             + "  vec3 recon=ycc2rgb(vec3(yE.x,mix(yE.yz,sharpCC,0.65)));\n"
-            + "  // 2. Clean AMD FidelityFX CAS micro-contrast (crisp subtitles & textures, zero halo)\n"
-            + "  vec3 mn=min(min(min(d,recon),min(f,b)),h);\n"
-            + "  vec3 mx=max(max(max(d,recon),max(f,b)),h);\n"
+            + "  // 2. mpv-style dark-only 4-tap edge-preserving deband/deblock (never touches subtitles/faces)\n"
+            + "  float n1=0.; float n2=0.;\n"
+            + "  if(darkMask>0.01){\n"
+            + "    n1=hash12(gl_FragCoord.xy);\n"
+            + "    n2=hash12(gl_FragCoord.xy+vec2(17.3,31.7));\n"
+            + "    ivec2 off=ivec2(int(2.+4.*n1),int(2.+4.*n2));\n"
+            + "    vec3 t1=texelFetch(frame,clamp(p+off,ivec2(0),dim-1),0).rgb;\n"
+            + "    vec3 t2=texelFetch(frame,clamp(p-off,ivec2(0),dim-1),0).rgb;\n"
+            + "    vec3 t3=texelFetch(frame,clamp(p+ivec2(off.x,-off.y),ivec2(0),dim-1),0).rgb;\n"
+            + "    vec3 t4=texelFetch(frame,clamp(p+ivec2(-off.x,off.y),ivec2(0),dim-1),0).rgb;\n"
+            + "    vec3 avg4=(t1+t2+t3+t4)*0.25;\n"
+            + "    float mDiff=max(max(peak3(abs(t1-recon)),peak3(abs(t2-recon))),max(peak3(abs(t3-recon)),peak3(abs(t4-recon))));\n"
+            + "    float dbW=(1.-smoothstep(0.012,0.032,mDiff))*darkMask*0.75;\n"
+            + "    recon=mix(recon,avg4,dbW);\n"
+            + "  }\n"
+            + "  // 3. Linear-light AMD FidelityFX CAS micro-contrast (natural filmic edges, zero halo)\n"
+            + "  vec3 eL=recon*recon; vec3 bL=b*b; vec3 dL=d*d; vec3 fL=f*f; vec3 hL=h*h;\n"
+            + "  vec3 mn=min(min(min(dL,eL),min(fL,bL)),hL);\n"
+            + "  vec3 mx=max(max(max(dL,eL),max(fL,bL)),hL);\n"
             + "  vec3 rcpMx=1./max(mx,vec3(1e-5));\n"
             + "  vec3 amp=sqrt(clamp(min(mn,2.-mx)*rcpMx,0.,1.));\n"
-            + "  float peak=-1./mix(8.0,5.2,clamp(enhance,0.,1.));\n"
+            + "  float peak=-1./mix(8.5,5.8,clamp(enhance,0.,1.));\n"
             + "  vec3 w=amp*peak;\n"
             + "  vec3 rcpW=1./(1.+4.*w);\n"
             + "  float shadowGuard=smoothstep(0.03,0.14,ye);\n"
-            + "  vec3 sharp=clamp((recon+(b+d+f+h)*w)*rcpW,0.,1.);\n"
-            + "  vec3 outCol=mix(recon,sharp,0.40+0.60*shadowGuard);\n"
-            + "  // 3. Subtle triangular dither strictly in dark areas to prevent 8-bit banding\n"
+            + "  vec3 sharpL=clamp((eL+(bL+dL+fL+hL)*w)*rcpW,0.,1.);\n"
+            + "  vec3 outCol=mix(recon,sqrt(sharpL),0.40+0.60*shadowGuard);\n"
+            + "  // 4. Subtle triangular dither strictly in dark areas to prevent 8-bit banding\n"
             + "  if(darkMask>0.01){\n"
-            + "    float n1=hash12(gl_FragCoord.xy);\n"
-            + "    float n2=hash12(gl_FragCoord.xy+vec2(17.3,31.7));\n"
             + "    float tri=(n1+n2-1.)/255.;\n"
             + "    outCol=clamp(outCol+tri*(0.65*darkMask),0.,1.);\n"
             + "  }\n"
@@ -597,6 +623,12 @@ public class XingzhiRenderer {
     public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,
                            Map<String, byte[]> tables, Set<String> wantIds, boolean preserve,
                            Map<String, float[]> regions, String sessionKey, boolean enhance) {
+        return draw(source, cropX, cropY, cropW, cropH, tables, wantIds, preserve ? 1 : 2, regions, sessionKey, enhance);
+    }
+
+    public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,
+                           Map<String, byte[]> tables, Set<String> wantIds, int detailMode,
+                           Map<String, float[]> regions, String sessionKey, boolean enhance) {
         if (!initialized || source == null || source.isRecycled()) {
             return new DrawResult("error", null, 0, 0);
         }
@@ -712,8 +744,11 @@ public class XingzhiRenderer {
             GLES30.glUniform4f(displayProg.uArea, ax, ay, aw, ah);
             if (displayProg.uSplit >= 0) GLES30.glUniform1f(displayProg.uSplit, 0f);
             if (displayProg.uInset >= 0) GLES30.glUniform1f(displayProg.uInset, activeInset);
+            boolean preserve = (detailMode != 2);
+            float softness = (detailMode == 0) ? 0.40f : (detailMode == 1 ? 0.60f : 0.85f);
+            float denoise = (detailMode == 0) ? 0.20f : (detailMode == 1 ? 0.30f : 0.45f);
             if (displayProg.uAdjust >= 0) {
-                GLES30.glUniform3f(displayProg.uAdjust, 0f, preserve ? 0.72f : 1.0f, preserve ? 0.45f : 0.75f);
+                GLES30.glUniform3f(displayProg.uAdjust, 0f, softness, denoise);
             }
             if (displayProg.uPreserve >= 0) GLES30.glUniform1f(displayProg.uPreserve, preserve ? 1f : 0f);
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
@@ -723,7 +758,7 @@ public class XingzhiRenderer {
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
 
             if (usePost) {
-                runPostPass(surfW, surfH, preserve);
+                runPostPass(surfW, surfH, detailMode);
             }
 
             EGL14.eglSwapBuffers(eglDisplay, eglSurface);
@@ -745,8 +780,8 @@ public class XingzhiRenderer {
         }
     }
 
-    private void runPostPass(int vw, int vh, boolean preserve) {
-        float enhVal = preserve ? 0.65f : 0.45f;
+    private void runPostPass(int vw, int vh, int detailMode) {
+        float enhVal = (detailMode == 0) ? 0.70f : (detailMode == 1 ? 0.65f : 0.45f);
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
         GLES30.glViewport(0, 0, vw, vh);
         GLES30.glUseProgram(postProg.program);
