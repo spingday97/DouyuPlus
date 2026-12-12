@@ -1538,8 +1538,8 @@ jobs:
           patch_file('DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/HookEntry.java', [
               ('import io.github.ysl_ovo.douyuplus.hooks.SettingsHook;',
                'import io.github.ysl_ovo.douyuplus.hooks.SettingsHook;\nimport io.github.ysl_ovo.douyuplus.hooks.XingzhiHook;'),
-              ('// 10. 自动切换最高画质 (支持 WiFi / 任何网络环境 + 手动切换豁免)\n        AutoQualityHook.hook(lpparam);',
-               '// 10. 自动切换最高画质 (支持 WiFi / 任何网络环境 + 手动切换豁免)\n        AutoQualityHook.hook(lpparam);\n\n        // 10b. 星织 · 11921577 直播间原生画面还原\n        if (DouyuPlusConfig.isXingzhiEnabled()) {\n            XingzhiHook.hook(lpparam);\n        }'),
+              ('// 10. 自动切换最高画质 (支持 WiFi 下生效或始终生效)\n        AutoQualityHook.hook(lpparam);',
+               '// 10. 自动切换最高画质 (支持 WiFi 下生效或始终生效)\n        AutoQualityHook.hook(lpparam);\n\n        // 10b. 星织 · 11921577 直播间原生画面还原\n        if (DouyuPlusConfig.isXingzhiEnabled()) {\n            XingzhiHook.hook(lpparam);\n        }'),
           ])
 
           patch_file('DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/SettingsHook.java', [
