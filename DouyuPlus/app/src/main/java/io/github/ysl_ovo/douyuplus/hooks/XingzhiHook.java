@@ -287,6 +287,8 @@ public class XingzhiHook {
         private Handler copyHandler;
         private final XingzhiRenderer renderer = new XingzhiRenderer();
         private Bitmap captureBitmap;
+        private final int[] vLoc = new int[2];
+        private final int[] pLoc = new int[2];
 
         private volatile AuthState auth;
         private volatile String cmd = "";
@@ -405,12 +407,14 @@ public class XingzhiHook {
         void pauseCapture() {
             paused = true;
             if (overlayView != null) overlayView.setAlpha(0f);
+            if (coverView != null) coverView.setVisibility(View.GONE);
         }
 
         void resumeCapture() {
             if (detached) return;
             paused = false;
             frameInFlight = false;
+            if (coverView != null) coverView.setVisibility(View.VISIBLE);
             nextPollAt = 0;
             sMain.removeCallbacks(frameTicker);
             sMain.postDelayed(frameTicker, 80);
@@ -646,6 +650,15 @@ public class XingzhiHook {
             float wantAlpha = (collapsed && active) ? 0.32f : 1.0f;
             if (Math.abs(panelRoot.getAlpha() - wantAlpha) > 0.01f) {
                 panelRoot.setAlpha(wantAlpha);
+            }
+            if (act != null && panelRoot.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                boolean isLand = act.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+                int wantTop = dp(act, isLand ? 16 : 84);
+                FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) panelRoot.getLayoutParams();
+                if (flp.topMargin != wantTop) {
+                    flp.topMargin = wantTop;
+                    panelRoot.setLayoutParams(flp);
+                }
             }
         }
 
@@ -1092,7 +1105,7 @@ public class XingzhiHook {
 
                 @Override
                 public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
-                    glHandler.post(renderer::release);
+                    glHandler.post(() -> renderer.releaseIfMatches(surface));
                     return true;
                 }
 
@@ -1129,8 +1142,6 @@ public class XingzhiHook {
             int vh = trackedVideoView.getHeight();
             if (vw <= 0 || vh <= 0) return;
 
-            int[] vLoc = new int[2];
-            int[] pLoc = new int[2];
             trackedVideoView.getLocationInWindow(vLoc);
             parent.getLocationInWindow(pLoc);
 
@@ -1181,8 +1192,13 @@ public class XingzhiHook {
             }
             if (captureBitmap == null || captureBitmap.isRecycled()
                     || captureBitmap.getWidth() != targetW || captureBitmap.getHeight() != targetH) {
-                if (captureBitmap != null && !captureBitmap.isRecycled()) captureBitmap.recycle();
+                final Bitmap oldBmp = captureBitmap;
                 captureBitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
+                if (oldBmp != null && !oldBmp.isRecycled()) {
+                    glHandler.post(() -> {
+                        if (!oldBmp.isRecycled()) oldBmp.recycle();
+                    });
+                }
             }
 
             final Bitmap bmp = captureBitmap;
@@ -1298,6 +1314,7 @@ public class XingzhiHook {
                     sMain.post(() -> {
                         if (detached) return;
                         if (overlayView != null) overlayView.setAlpha(0f);
+                        uncover();
                         setTitle("已验证");
                         say("marker".equals(info.issue)
                                 ? "未读到同步条，请选高清或原画并保留完整视频。"

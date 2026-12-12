@@ -165,6 +165,9 @@ public class XingzhiRenderer {
     private EGLContext eglContext = EGL14.EGL_NO_CONTEXT;
     private EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;
     private EGLConfig eglConfig = null;
+    private SurfaceTexture currentSurface = null;
+    private int sourceW = 0;
+    private int sourceH = 0;
     private boolean initialized = false;
 
     private ProgramInfo sampleProg;
@@ -177,9 +180,6 @@ public class XingzhiRenderer {
     private final ByteBuffer markerBuf = ByteBuffer.allocateDirect(80 * 4).order(ByteOrder.nativeOrder());
     private final byte[] rowBytes = new byte[80 * 4];
     private String uploadedTableId = null;
-    private String lastValidId = null;
-    private boolean lastValidFine = false;
-    private long lastValidAt = 0L;
 
     public boolean init(SurfaceTexture surfaceTexture) {
         release();
@@ -239,6 +239,9 @@ public class XingzhiRenderer {
             GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, 1, 1, 0,
                     GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, onePx);
 
+            currentSurface = surfaceTexture;
+            sourceW = 0;
+            sourceH = 0;
             uploadedTableId = null;
             initialized = true;
             return true;
@@ -269,6 +272,8 @@ public class XingzhiRenderer {
             eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surfaceTexture, surfAttribs, 0);
             if (eglSurface == EGL14.EGL_NO_SURFACE || !EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
                 init(surfaceTexture);
+            } else {
+                currentSurface = surfaceTexture;
             }
         } catch (Throwable t) {
             init(surfaceTexture);
@@ -370,7 +375,13 @@ public class XingzhiRenderer {
 
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
-            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0);
+            if (bw == sourceW && bh == sourceH) {
+                GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, source);
+            } else {
+                GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0);
+                sourceW = bw;
+                sourceH = bh;
+            }
 
             boolean used169Fit = false;
             ProbeOutcome probe = probeMarker(ax, ay, aw, ah, tables, wantIds);
@@ -418,9 +429,6 @@ public class XingzhiRenderer {
             }
             String id = probe.id;
             boolean fine = probe.fine;
-            lastValidId = id;
-            lastValidFine = fine;
-            lastValidAt = System.currentTimeMillis();
             byte[] tableBytes = tables.get(id);
             if (tableBytes == null) {
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
@@ -470,11 +478,18 @@ public class XingzhiRenderer {
         }
     }
 
+    public void releaseIfMatches(SurfaceTexture surfaceTexture) {
+        if (surfaceTexture != null && surfaceTexture == currentSurface) {
+            release();
+        }
+    }
+
     public void release() {
         initialized = false;
+        currentSurface = null;
+        sourceW = 0;
+        sourceH = 0;
         uploadedTableId = null;
-        lastValidId = null;
-        lastValidAt = 0L;
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
             try {
                 EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
