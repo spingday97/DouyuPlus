@@ -529,14 +529,6 @@ public class SettingsHook {
         addSwitchRow(
                 activity,
                 root,
-                "星织 · 60fps 时域降噪",
-                "基于运动门控的跨帧时域降噪，压制 2K60 直播低码率颗粒蠕动与背景闪烁（防拖影保护）",
-                DouyuPlusConfig.KEY_XINGZHI_TEMPORAL,
-                true
-        );
-        addSwitchRow(
-                activity,
-                root,
                 "星织 · 零拷贝直连渲染",
                 "绕过 PixelCopy 直接从解码器 Surface 零拷贝渲染（满帧低延迟低功耗，自动兜底回退；若遇黑屏可关闭）",
                 DouyuPlusConfig.KEY_XINGZHI_ZERO_COPY,

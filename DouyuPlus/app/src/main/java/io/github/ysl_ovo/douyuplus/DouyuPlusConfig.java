@@ -146,7 +146,7 @@ public class DouyuPlusConfig {
     }
 
     public static boolean isXingzhiTemporalEnabled() {
-        return isEnabled(KEY_XINGZHI_TEMPORAL, true);
+        return isEnabled(KEY_XINGZHI_TEMPORAL, false);
     }
 
     public static String getXingzhiUid(Context context) {

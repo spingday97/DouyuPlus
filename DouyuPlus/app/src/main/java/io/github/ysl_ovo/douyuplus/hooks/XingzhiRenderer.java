@@ -238,67 +238,41 @@ public class XingzhiRenderer {
             + "  ivec2 dim=textureSize(frame,0);\n"
             + "  ivec2 p=clamp(ivec2(gl_FragCoord.xy-origin),ivec2(0),dim-1);\n"
             + "  vec3 e=texelFetch(frame,p,0).rgb;\n"
+            + "  if(enhance<=0.001){pixel=vec4(e,1.);return;}\n"
             + "  vec3 b=texelFetch(frame,clamp(p+ivec2(0,-1),ivec2(0),dim-1),0).rgb;\n"
             + "  vec3 d=texelFetch(frame,clamp(p+ivec2(-1,0),ivec2(0),dim-1),0).rgb;\n"
             + "  vec3 f=texelFetch(frame,clamp(p+ivec2(1,0),ivec2(0),dim-1),0).rgb;\n"
             + "  vec3 h=texelFetch(frame,clamp(p+ivec2(0,1),ivec2(0),dim-1),0).rgb;\n"
-            + "  vec3 outCol=e;\n"
             + "  float ye=dot(e,vec3(0.2126,0.7152,0.0722));\n"
-            + "  float darkMask=1.-smoothstep(0.06,0.28,ye);\n"
-            + "  if(enhance>0.001){\n"
-            + "    vec3 yE=rgb2ycc(e); vec3 yB=rgb2ycc(b); vec3 yD=rgb2ycc(d); vec3 yF=rgb2ycc(f); vec3 yH=rgb2ycc(h);\n"
-            + "    // 1. Edge-preserving bilateral de-block & de-mosquito on flat/skin/dark areas\n"
-            + "    float sigma=mix(0.022,0.042,darkMask);\n"
-            + "    float invS2=1./(sigma*sigma);\n"
-            + "    float wB=exp(-dot(b-e,b-e)*invS2);\n"
-            + "    float wD=exp(-dot(d-e,d-e)*invS2);\n"
-            + "    float wF=exp(-dot(f-e,f-e)*invS2);\n"
-            + "    float wH=exp(-dot(h-e,h-e)*invS2);\n"
-            + "    float wSum=1.+0.65*(wB+wD+wF+wH);\n"
-            + "    vec3 cleanYcc=(yE+0.65*(yB*wB+yD*wD+yF*wF+yH*wH))/wSum;\n"
-            + "    // 2. Luma-guided 4:2:0 chroma reconstruction (align 720p CbCr to 2K luma edges)\n"
-            + "    float cInv=1./(0.028*0.028);\n"
-            + "    float lB=exp(-(yB.x-yE.x)*(yB.x-yE.x)*cInv);\n"
-            + "    float lD=exp(-(yD.x-yE.x)*(yD.x-yE.x)*cInv);\n"
-            + "    float lF=exp(-(yF.x-yE.x)*(yF.x-yE.x)*cInv);\n"
-            + "    float lH=exp(-(yH.x-yE.x)*(yH.x-yE.x)*cInv);\n"
-            + "    float lSum=1.+lB+lD+lF+lH;\n"
-            + "    vec2 guidedCC=(yE.yz+yB.yz*lB+yD.yz*lD+yF.yz*lF+yH.yz*lH)/lSum;\n"
-            + "    vec2 avgCC=(yB.yz+yD.yz+yF.yz+yH.yz)*0.25;\n"
-            + "    vec2 sharpCC=clamp(guidedCC+(guidedCC-avgCC)*0.45,vec2(-0.5),vec2(0.5));\n"
-            + "    vec3 recon=ycc2rgb(vec3(mix(yE.x,cleanYcc.x,0.55+0.30*darkMask),mix(cleanYcc.yz,sharpCC,0.72)));\n"
-            + "    // 3. Mild adaptive CAS micro-contrast recovery\n"
-            + "    vec3 mn=min(min(min(d,recon),min(f,b)),h);\n"
-            + "    vec3 mx=max(max(max(d,recon),max(f,b)),h);\n"
-            + "    vec3 rcpMx=1./max(mx,vec3(1e-5));\n"
-            + "    vec3 amp=sqrt(clamp(min(mn,2.-mx)*rcpMx,0.,1.));\n"
-            + "    float peak=-1./mix(8.5,5.5,clamp(enhance,0.,1.));\n"
-            + "    vec3 w=amp*peak;\n"
-            + "    vec3 rcpW=1./(1.+4.*w);\n"
-            + "    float shadowGuard=smoothstep(0.03,0.14,ye);\n"
-            + "    vec3 sharp=clamp((recon+(b+d+f+h)*w)*rcpW,0.,1.);\n"
-            + "    outCol=mix(recon,sharp,0.35+0.65*shadowGuard);\n"
-            + "  }\n"
-            + "  // 4. 60fps motion-gated temporal accumulation with 3x3 neighborhood anti-ghost clamp\n"
-            + "  if(temporal>0.5){\n"
-            + "    vec3 a=texelFetch(frame,clamp(p+ivec2(-1,-1),ivec2(0),dim-1),0).rgb;\n"
-            + "    vec3 c=texelFetch(frame,clamp(p+ivec2(1,-1),ivec2(0),dim-1),0).rgb;\n"
-            + "    vec3 g=texelFetch(frame,clamp(p+ivec2(-1,1),ivec2(0),dim-1),0).rgb;\n"
-            + "    vec3 i=texelFetch(frame,clamp(p+ivec2(1,1),ivec2(0),dim-1),0).rgb;\n"
-            + "    vec3 nbMin=min(min(min(outCol,e),min(min(b,d),min(f,h))),min(min(a,c),min(g,i)));\n"
-            + "    vec3 nbMax=max(max(max(outCol,e),max(max(b,d),max(f,h))),max(max(a,c),max(g,i)));\n"
-            + "    vec3 prev=texelFetch(history,p,0).rgb;\n"
-            + "    vec3 prevClamped=clamp(prev,nbMin,nbMax);\n"
-            + "    vec3 diff=abs(outCol-prev);\n"
-            + "    float motion=max(dot(diff,vec3(0.2126,0.7152,0.0722)),0.5*max(max(diff.r,diff.g),diff.b));\n"
-            + "    float tWeight=(1.-smoothstep(0.014,0.058,motion))*0.38;\n"
-            + "    outCol=mix(outCol,prevClamped,tWeight);\n"
-            + "  }\n"
-            + "  if(dither>0.5){\n"
+            + "  float darkMask=1.-smoothstep(0.06,0.26,ye);\n"
+            + "  // 1. Pure luma-guided 4:2:0 chroma sharpening (Y luma 100% untouched so subtitles stay razor-sharp)\n"
+            + "  vec3 yE=rgb2ycc(e); vec3 yB=rgb2ycc(b); vec3 yD=rgb2ycc(d); vec3 yF=rgb2ycc(f); vec3 yH=rgb2ycc(h);\n"
+            + "  float cInv=1./(0.03*0.03);\n"
+            + "  float lB=exp(-(yB.x-yE.x)*(yB.x-yE.x)*cInv);\n"
+            + "  float lD=exp(-(yD.x-yE.x)*(yD.x-yE.x)*cInv);\n"
+            + "  float lF=exp(-(yF.x-yE.x)*(yF.x-yE.x)*cInv);\n"
+            + "  float lH=exp(-(yH.x-yE.x)*(yH.x-yE.x)*cInv);\n"
+            + "  vec2 guidedCC=(yE.yz+yB.yz*lB+yD.yz*lD+yF.yz*lF+yH.yz*lH)/(1.+lB+lD+lF+lH);\n"
+            + "  vec2 avgCC=(yB.yz+yD.yz+yF.yz+yH.yz)*0.25;\n"
+            + "  vec2 sharpCC=clamp(guidedCC+(guidedCC-avgCC)*0.35,vec2(-0.5),vec2(0.5));\n"
+            + "  vec3 recon=ycc2rgb(vec3(yE.x,mix(yE.yz,sharpCC,0.65)));\n"
+            + "  // 2. Clean AMD FidelityFX CAS micro-contrast (crisp subtitles & textures, zero halo)\n"
+            + "  vec3 mn=min(min(min(d,recon),min(f,b)),h);\n"
+            + "  vec3 mx=max(max(max(d,recon),max(f,b)),h);\n"
+            + "  vec3 rcpMx=1./max(mx,vec3(1e-5));\n"
+            + "  vec3 amp=sqrt(clamp(min(mn,2.-mx)*rcpMx,0.,1.));\n"
+            + "  float peak=-1./mix(8.0,5.2,clamp(enhance,0.,1.));\n"
+            + "  vec3 w=amp*peak;\n"
+            + "  vec3 rcpW=1./(1.+4.*w);\n"
+            + "  float shadowGuard=smoothstep(0.03,0.14,ye);\n"
+            + "  vec3 sharp=clamp((recon+(b+d+f+h)*w)*rcpW,0.,1.);\n"
+            + "  vec3 outCol=mix(recon,sharp,0.40+0.60*shadowGuard);\n"
+            + "  // 3. Subtle triangular dither strictly in dark areas to prevent 8-bit banding\n"
+            + "  if(darkMask>0.01){\n"
             + "    float n1=hash12(gl_FragCoord.xy);\n"
             + "    float n2=hash12(gl_FragCoord.xy+vec2(17.3,31.7));\n"
             + "    float tri=(n1+n2-1.)/255.;\n"
-            + "    outCol=clamp(outCol+tri*(0.55+0.45*darkMask),0.,1.);\n"
+            + "    outCol=clamp(outCol+tri*(0.65*darkMask),0.,1.);\n"
             + "  }\n"
             + "  pixel=vec4(outCol,1.);\n"
             + "}\n";
@@ -444,6 +418,9 @@ public class XingzhiRenderer {
     private String histTableId;
     private boolean useFloatFbo;
     private boolean floatFboChecked;
+    private String lastGoodId = null;
+    private boolean lastGoodFine = false;
+    private long lastGoodAt = 0L;
     private int fbo;
 
     private final ByteBuffer markerBuf = ByteBuffer.allocateDirect(80 * 4).order(ByteOrder.nativeOrder());
@@ -523,9 +500,11 @@ public class XingzhiRenderer {
                 jsMarkerEngine.init(snap.readMarkerJs);
             }
 
-            String exts = GLES30.glGetString(GLES30.GL_EXTENSIONS);
-            useFloatFbo = exts != null && (exts.contains("GL_EXT_color_buffer_float") || exts.contains("GL_EXT_color_buffer_half_float"));
-            floatFboChecked = false;
+            useFloatFbo = false;
+            floatFboChecked = true;
+            lastGoodId = null;
+            lastGoodFine = false;
+            lastGoodAt = 0L;
             postProg = buildProgram(POST_PASS);
             if (postProg != null) {
                 GLES30.glUseProgram(postProg.program);
@@ -941,6 +920,8 @@ public class XingzhiRenderer {
 
             if (!restoreActive || tables == null || wantIds == null) {
                 histValid = false;
+                lastGoodId = null;
+                lastGoodAt = 0L;
                 EGL14.eglSwapBuffers(eglDisplay, eglSurface);
                 return null;
             }
@@ -1003,14 +984,26 @@ public class XingzhiRenderer {
                     return new DrawResult("region", probe.id, outW, outH, used169Fit);
                 }
             }
+            String id;
+            boolean fine;
+            long nowMs = System.currentTimeMillis();
             if (probe.issue != null) {
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-                EGL14.eglSwapBuffers(eglDisplay, eglSurface);
-                return new DrawResult(probe.issue, null, outW, outH, used169Fit, probe.copies);
+                if (lastGoodId != null && (nowMs - lastGoodAt) < 450L && tables.containsKey(lastGoodId)) {
+                    id = lastGoodId;
+                    fine = lastGoodFine;
+                } else {
+                    lastGoodId = null;
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                    EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                    return new DrawResult(probe.issue, null, outW, outH, used169Fit, probe.copies);
+                }
+            } else {
+                id = probe.id;
+                fine = probe.fine;
+                lastGoodId = id;
+                lastGoodFine = fine;
+                lastGoodAt = nowMs;
             }
-
-            String id = probe.id;
-            boolean fine = probe.fine;
             byte[] tableBytes = tables.get(id);
             if (tableBytes == null) {
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
@@ -1116,7 +1109,7 @@ public class XingzhiRenderer {
     private void runPostAndPresent(int vx, int vy, int vw, int vh,
                                    boolean enhance, boolean temporal, boolean preserve, String tableId) {
         float enhVal = enhance ? (preserve ? 0.65f : 0.45f) : 0f;
-        boolean useTemporal = temporal && presentProg != null && histTex[0] != 0 && histTex[1] != 0;
+        boolean useTemporal = false;
         if (useTemporal) {
             if (histW != vw || histH != vh || (tableId != null && !tableId.equals(histTableId))) {
                 allocColorTex(histTex[0], vw, vh, true);
@@ -1218,6 +1211,9 @@ public class XingzhiRenderer {
         histIdx = 0;
         histValid = false;
         histTableId = null;
+        lastGoodId = null;
+        lastGoodFine = false;
+        lastGoodAt = 0L;
     }
 
     private ProgramInfo buildProgram(String fragSrc) {

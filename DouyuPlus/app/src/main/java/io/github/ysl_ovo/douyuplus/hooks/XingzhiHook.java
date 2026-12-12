@@ -284,7 +284,6 @@ public class XingzhiHook {
         private Button sharpnessBtn;
         private Button captureResBtn;
         private Button enhanceBtn;
-        private Button temporalBtn;
         private TextView stateTv;
         private TextView diagTv;
         private volatile boolean preserveDetail = true;
@@ -624,25 +623,14 @@ public class XingzhiHook {
             gridRow1.addView(captureResBtn, chipLp(act, 5));
             bodyLayout.addView(gridRow1, rowLp(act));
 
-            LinearLayout gridRow2 = makeRow(act);
             boolean enhInit = DouyuPlusConfig.isXingzhiEnhanceEnabled();
-            enhanceBtn = makeChipBtn(act, enhInit ? "画质：满血" : "画质：原生", "#F2F7F5", Color.parseColor("#154737"));
+            enhanceBtn = makeChipBtn(act, enhInit ? "画质增强：开" : "画质增强：关", "#F2F7F5", Color.parseColor("#154737"));
             enhanceBtn.setOnClickListener(v -> {
                 boolean next = !DouyuPlusConfig.isXingzhiEnhanceEnabled();
                 DouyuPlusConfig.setEnabled(act, DouyuPlusConfig.KEY_XINGZHI_ENHANCE, next);
-                enhanceBtn.setText(next ? "画质：满血" : "画质：原生");
+                enhanceBtn.setText(next ? "画质增强：开" : "画质增强：关");
             });
-            gridRow2.addView(enhanceBtn, chipLp(act, 0));
-
-            boolean tmpInit = DouyuPlusConfig.isXingzhiTemporalEnabled();
-            temporalBtn = makeChipBtn(act, tmpInit ? "降噪：开" : "降噪：关", "#F2F7F5", Color.parseColor("#154737"));
-            temporalBtn.setOnClickListener(v -> {
-                boolean next = !DouyuPlusConfig.isXingzhiTemporalEnabled();
-                DouyuPlusConfig.setEnabled(act, DouyuPlusConfig.KEY_XINGZHI_TEMPORAL, next);
-                temporalBtn.setText(next ? "降噪：开" : "降噪：关");
-            });
-            gridRow2.addView(temporalBtn, chipLp(act, 5));
-            bodyLayout.addView(gridRow2, rowLp(act));
+            bodyLayout.addView(enhanceBtn, btnLp(act));
 
             stateTv = new TextView(act);
             stateTv.setText("仅对 11921577 直播间生效。");
