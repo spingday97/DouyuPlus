@@ -7,7 +7,9 @@ import android.opengl.EGLConfig;
 import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
+import android.opengl.GLES11Ext;
 import android.opengl.GLES30;
+import android.view.Surface;
 import android.opengl.GLUtils;
 import android.util.Log;
 
@@ -39,7 +41,7 @@ public class XingzhiRenderer {
             + "precision highp int;\n"
             + "precision highp sampler2D;\n"
             + "uniform sampler2D frame, layoutMap, bits;\n"
-            + "uniform vec2 size;\n"
+            + "uniform vec2 size, origin;\n"
             + "uniform vec4 area;\n"
             + "uniform float split, preserve;\n"
             + "uniform vec3 adjust;\n"
@@ -125,7 +127,7 @@ public class XingzhiRenderer {
             + "  return c+adjust.x*smoothstep(.008,.035,abs(high))*clamp(high,-.07,.07);\n"
             + "}\n"
             + "void main(){\n"
-            + "  vec2 uv=gl_FragCoord.xy/size;\n"
+            + "  vec2 uv=(gl_FragCoord.xy-origin)/size;\n"
             + "  uv.y=1.-uv.y;\n"
             + "  if(uv.x<split){\n"
             + "    pixel=vec4(sampleFrame(area.xy+uv*area.zw),1.);\n"
@@ -185,7 +187,7 @@ public class XingzhiRenderer {
             + "precision highp int;\n"
             + "precision highp sampler2D;\n"
             + "uniform sampler2D frame;\n"
-            + "uniform vec2 size;\n"
+            + "uniform vec2 size, origin;\n"
             + "uniform float enhance;\n"
             + "out vec4 pixel;\n"
             + "float lumaOf(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}\n"
@@ -196,7 +198,7 @@ public class XingzhiRenderer {
             + "}\n"
             + "void main(){\n"
             + "  ivec2 dim=textureSize(frame,0);\n"
-            + "  ivec2 p=clamp(ivec2(gl_FragCoord.xy),ivec2(0),dim-1);\n"
+            + "  ivec2 p=clamp(ivec2(gl_FragCoord.xy-origin),ivec2(0),dim-1);\n"
             + "  vec3 e=texelFetch(frame,p,0).rgb;\n"
             + "  if(enhance<=0.001){pixel=vec4(e,1.);return;}\n"
             + "  vec3 b=texelFetch(frame,clamp(p+ivec2(0,-1),ivec2(0),dim-1),0).rgb;\n"
@@ -223,6 +225,44 @@ public class XingzhiRenderer {
             + "  float tri=(n1+n2-1.)/255.;\n"
             + "  outCol=clamp(outCol+tri*(0.55+0.45*darkMask),0.,1.);\n"
             + "  pixel=vec4(outCol,1.);\n"
+            + "}\n";
+
+    private static final String OES_BLIT_PASS =
+            "#version 300 es\n"
+            + "#extension GL_OES_EGL_image_external_essl3 : require\n"
+            + "precision highp float;\n"
+            + "uniform samplerExternalOES oesFrame;\n"
+            + "uniform vec2 size;\n"
+            + "uniform mat4 texMatrix;\n"
+            + "out vec4 pixel;\n"
+            + "void main(){\n"
+            + "  vec2 uv=gl_FragCoord.xy/size;\n"
+            + "  vec2 flipped=vec2(uv.x,1.-uv.y);\n"
+            + "  vec2 oesUv=(texMatrix*vec4(flipped,0.,1.)).xy;\n"
+            + "  pixel=texture(oesFrame,oesUv);\n"
+            + "}\n";
+
+    private static final String PASSTHROUGH_PASS =
+            "#version 300 es\n"
+            + "precision highp float;\n"
+            + "precision highp int;\n"
+            + "precision highp sampler2D;\n"
+            + "uniform sampler2D frame;\n"
+            + "uniform vec2 size;\n"
+            + "out vec4 pixel;\n"
+            + "void main(){\n"
+            + "  vec2 uv=gl_FragCoord.xy/size;\n"
+            + "  ivec2 dim=textureSize(frame,0);\n"
+            + "  vec2 p=vec2(uv.x,1.-uv.y)*vec2(dim)-0.5;\n"
+            + "  vec2 f=floor(p);\n"
+            + "  vec2 t=p-f;\n"
+            + "  ivec2 p0=clamp(ivec2(f),ivec2(0),dim-1);\n"
+            + "  ivec2 p1=clamp(ivec2(f)+1,ivec2(0),dim-1);\n"
+            + "  vec3 a=texelFetch(frame,ivec2(p0.x,p0.y),0).rgb;\n"
+            + "  vec3 b=texelFetch(frame,ivec2(p1.x,p0.y),0).rgb;\n"
+            + "  vec3 d=texelFetch(frame,ivec2(p0.x,p1.y),0).rgb;\n"
+            + "  vec3 e=texelFetch(frame,ivec2(p1.x,p1.y),0).rgb;\n"
+            + "  pixel=vec4(mix(mix(a,b,t.x),mix(d,e,t.x),t.y),1.);\n"
             + "}\n";
 
     public static final class DrawResult {
@@ -262,6 +302,7 @@ public class XingzhiRenderer {
     private static final class ProgramInfo {
         int program;
         int uSize;
+        int uOrigin;
         int uArea;
         int uSplit;
         int uInset;
@@ -281,7 +322,11 @@ public class XingzhiRenderer {
     private ProgramInfo sampleProg;
     private ProgramInfo displayProg;
     private ProgramInfo postProg;
+    private ProgramInfo oesBlitProg;
+    private ProgramInfo passthroughProg;
     private int uPostEnhance = -1;
+    private int uOesTexMatrix = -1;
+    private int oesTex;
     private int sourceTex;
     private int inverseTex;
     private int markerTex;
@@ -297,7 +342,19 @@ public class XingzhiRenderer {
     private float activeInset = 2.5f;
     private final XingzhiScriptRuntime.JsMarkerEngine jsMarkerEngine = new XingzhiScriptRuntime.JsMarkerEngine();
 
+    public int getOesTexId() {
+        return oesTex;
+    }
+
+    public boolean initForSurface(Surface surface) {
+        return initInternal(surface, null, true);
+    }
+
     public boolean init(SurfaceTexture surfaceTexture) {
+        return initInternal(null, surfaceTexture, false);
+    }
+
+    private boolean initInternal(Surface rawSurface, SurfaceTexture surfaceTexture, boolean zeroCopy) {
         release();
         try {
             eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
@@ -327,7 +384,8 @@ public class XingzhiRenderer {
             if (eglContext == EGL14.EGL_NO_CONTEXT) return false;
 
             int[] surfAttribs = {EGL14.EGL_NONE};
-            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], surfaceTexture, surfAttribs, 0);
+            Object winTarget = rawSurface != null ? (Object) rawSurface : (Object) surfaceTexture;
+            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], winTarget, surfAttribs, 0);
             if (eglSurface == EGL14.EGL_NO_SURFACE) return false;
 
             if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;
@@ -364,6 +422,26 @@ public class XingzhiRenderer {
             restoreTex = createTexture();
             restoreW = 0;
             restoreH = 0;
+            if (zeroCopy) {
+                oesBlitProg = buildProgram(OES_BLIT_PASS);
+                passthroughProg = buildProgram(PASSTHROUGH_PASS);
+                if (oesBlitProg == null || passthroughProg == null) {
+                    release();
+                    return false;
+                }
+                GLES30.glUseProgram(oesBlitProg.program);
+                GLES30.glUniform1i(GLES30.glGetUniformLocation(oesBlitProg.program, "oesFrame"), 0);
+                uOesTexMatrix = GLES30.glGetUniformLocation(oesBlitProg.program, "texMatrix");
+                int[] oIds = new int[1];
+                GLES30.glGenTextures(1, oIds, 0);
+                oesTex = oIds[0];
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex);
+                GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+                GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+                GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+                GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+            }
 
             int[] fbos = new int[1];
             GLES30.glGenFramebuffers(1, fbos, 0);
@@ -663,6 +741,7 @@ public class XingzhiRenderer {
             GLES30.glViewport(0, 0, surfW, surfH);
             GLES30.glUseProgram(displayProg.program);
             GLES30.glUniform2f(displayProg.uSize, surfW, surfH);
+            if (displayProg.uOrigin >= 0) GLES30.glUniform2f(displayProg.uOrigin, 0f, 0f);
             GLES30.glUniform4f(displayProg.uArea, ax, ay, aw, ah);
             if (displayProg.uSplit >= 0) GLES30.glUniform1f(displayProg.uSplit, 0f);
             if (displayProg.uInset >= 0) GLES30.glUniform1f(displayProg.uInset, activeInset);
@@ -681,6 +760,7 @@ public class XingzhiRenderer {
                 GLES30.glViewport(0, 0, surfW, surfH);
                 GLES30.glUseProgram(postProg.program);
                 if (postProg.uSize >= 0) GLES30.glUniform2f(postProg.uSize, surfW, surfH);
+                if (postProg.uOrigin >= 0) GLES30.glUniform2f(postProg.uOrigin, 0f, 0f);
                 if (uPostEnhance >= 0) GLES30.glUniform1f(uPostEnhance, preserve ? 0.65f : 0.45f);
                 GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, restoreTex);
@@ -692,6 +772,209 @@ public class XingzhiRenderer {
         } catch (Throwable t) {
             Log.w(TAG, "draw error", t);
             return new DrawResult("error", null, 0, 0);
+        }
+    }
+
+    public DrawResult drawZeroCopyFrame(float[] stMatrix, int srcW, int srcH,
+                                        boolean restoreActive, float cropX, float cropY, float cropW, float cropH,
+                                        Map<String, byte[]> tables, Set<String> wantIds, boolean preserve,
+                                        Map<String, float[]> regions, String sessionKey, boolean enhance) {
+        if (!initialized || oesTex == 0 || oesBlitProg == null || passthroughProg == null) {
+            return null;
+        }
+        try {
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                return null;
+            }
+            int bw = Math.max(2, srcW);
+            int bh = Math.max(2, srcH);
+            if (bw != sourceW || bh != sourceH) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, bw, bh, 0,
+                        GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
+                sourceW = bw;
+                sourceH = bh;
+            }
+
+            // 1. GPU-to-GPU blit from OES decoder texture into sourceTex (zero CPU copy)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                    GLES30.GL_TEXTURE_2D, sourceTex, 0);
+            GLES30.glViewport(0, 0, bw, bh);
+            GLES30.glUseProgram(oesBlitProg.program);
+            GLES30.glUniform2f(oesBlitProg.uSize, bw, bh);
+            if (uOesTexMatrix >= 0) GLES30.glUniformMatrix4fv(uOesTexMatrix, 1, false, stMatrix, 0);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+
+            int[] dims = new int[2];
+            EGL14.eglQuerySurface(eglDisplay, eglSurface, EGL14.EGL_WIDTH, dims, 0);
+            EGL14.eglQuerySurface(eglDisplay, eglSurface, EGL14.EGL_HEIGHT, dims, 1);
+            int surfW = Math.max(1, dims[0]);
+            int surfH = Math.max(1, dims[1]);
+
+            // 2. Always draw full background stream to real SurfaceView at native 60fps
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+            GLES30.glViewport(0, 0, surfW, surfH);
+            GLES30.glUseProgram(passthroughProg.program);
+            GLES30.glUniform2f(passthroughProg.uSize, surfW, surfH);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+
+            if (!restoreActive || tables == null || wantIds == null) {
+                EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                return null;
+            }
+
+            float ax = cropX * bw;
+            float ay = cropY * bh;
+            float aw = cropW * bw;
+            float ah = cropH * bh;
+            float effX = cropX;
+            float effY = cropY;
+            float effW = cropW;
+            float effH = cropH;
+            if (aw < 80f || ah < 45f) {
+                EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                return new DrawResult("marker", null, 0, 0);
+            }
+
+            boolean used169Fit = false;
+            ProbeOutcome probe = probeMarker(ax, ay, aw, ah, tables, wantIds, sessionKey);
+            if ("marker".equals(probe.issue)) {
+                float ratio = (float) bw / bh;
+                float target = 16f / 9f;
+                if (Math.abs(ratio - target) > 0.04f) {
+                    float fx = 0f, fy = 0f, fw = 1f, fh = 1f;
+                    if (ratio > target) {
+                        fw = target / ratio;
+                        fx = (1f - fw) * 0.5f;
+                    } else {
+                        fh = ratio / target;
+                        fy = (1f - fh) * 0.5f;
+                    }
+                    float fax = (fx + cropX * fw) * bw;
+                    float fay = (fy + cropY * fh) * bh;
+                    float faw = (cropW * fw) * bw;
+                    float fah = (cropH * fh) * bh;
+                    ProbeOutcome alt = probeMarker(fax, fay, faw, fah, tables, wantIds, sessionKey);
+                    if (alt.issue == null || alt.detected) {
+                        probe = alt;
+                        ax = fax; ay = fay; aw = faw; ah = fah;
+                        effX = fx + cropX * fw;
+                        effY = fy + cropY * fh;
+                        effW = cropW * fw;
+                        effH = cropH * fh;
+                        used169Fit = true;
+                    }
+                }
+            }
+
+            int outW = Math.round(aw);
+            int outH = Math.round(ah);
+            if (probe.issue == null && probe.id != null && regions != null) {
+                float[] known = regions.get(probe.id);
+                if (known != null && known.length >= 4 && (
+                        Math.abs(known[0] - cropX) > 0.000001f
+                        || Math.abs(known[1] - cropY) > 0.000001f
+                        || Math.abs(known[2] - cropW) > 0.000001f
+                        || Math.abs(known[3] - cropH) > 0.000001f)) {
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                    EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                    return new DrawResult("region", probe.id, outW, outH, used169Fit);
+                }
+            }
+            if (probe.issue != null) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                return new DrawResult(probe.issue, null, outW, outH, used169Fit, probe.copies);
+            }
+
+            String id = probe.id;
+            boolean fine = probe.fine;
+            byte[] tableBytes = tables.get(id);
+            if (tableBytes == null) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                return new DrawResult("missing", id, outW, outH, used169Fit);
+            }
+            if (!id.equals(uploadedTableId)) {
+                int mapW = fine ? 80 : 40;
+                int mapH = fine ? 44 : 22;
+                if (tableBytes.length == mapW * mapH * 4) {
+                    ByteBuffer mapBuf = ByteBuffer.allocateDirect(tableBytes.length);
+                    mapBuf.put(tableBytes);
+                    mapBuf.position(0);
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inverseTex);
+                    GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, mapW, mapH, 0,
+                            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, mapBuf);
+                    uploadedTableId = id;
+                }
+            }
+
+            int vx = Math.round(effX * surfW);
+            int vw = Math.max(1, Math.round(effW * surfW));
+            int vh = Math.max(1, Math.round(effH * surfH));
+            int vy = surfH - Math.round((effY + effH) * surfH);
+
+            boolean usePost = enhance && postProg != null && restoreTex != 0;
+            if (usePost) {
+                if (restoreW != vw || restoreH != vh) {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, restoreTex);
+                    GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, vw, vh, 0,
+                            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
+                    restoreW = vw;
+                    restoreH = vh;
+                }
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+                GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                        GLES30.GL_TEXTURE_2D, restoreTex, 0);
+                GLES30.glViewport(0, 0, vw, vh);
+            } else {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                GLES30.glViewport(vx, vy, vw, vh);
+            }
+
+            GLES30.glUseProgram(displayProg.program);
+            GLES30.glUniform2f(displayProg.uSize, vw, vh);
+            if (displayProg.uOrigin >= 0) {
+                GLES30.glUniform2f(displayProg.uOrigin, usePost ? 0f : (float) vx, usePost ? 0f : (float) vy);
+            }
+            GLES30.glUniform4f(displayProg.uArea, ax, ay, aw, ah);
+            if (displayProg.uSplit >= 0) GLES30.glUniform1f(displayProg.uSplit, 0f);
+            if (displayProg.uInset >= 0) GLES30.glUniform1f(displayProg.uInset, activeInset);
+            if (displayProg.uAdjust >= 0) {
+                GLES30.glUniform3f(displayProg.uAdjust, 0f, preserve ? 0.72f : 1.0f, preserve ? 0.45f : 0.75f);
+            }
+            if (displayProg.uPreserve >= 0) GLES30.glUniform1f(displayProg.uPreserve, preserve ? 1f : 0f);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inverseTex);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+
+            if (usePost) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                GLES30.glViewport(vx, vy, vw, vh);
+                GLES30.glUseProgram(postProg.program);
+                if (postProg.uSize >= 0) GLES30.glUniform2f(postProg.uSize, vw, vh);
+                if (postProg.uOrigin >= 0) GLES30.glUniform2f(postProg.uOrigin, (float) vx, (float) vy);
+                if (uPostEnhance >= 0) GLES30.glUniform1f(uPostEnhance, preserve ? 0.65f : 0.45f);
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, restoreTex);
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+            }
+
+            EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+            return new DrawResult(null, id, outW, outH, used169Fit, probe.copies);
+        } catch (Throwable t) {
+            Log.w(TAG, "drawZeroCopyFrame error", t);
+            return null;
         }
     }
 
@@ -723,7 +1006,11 @@ public class XingzhiRenderer {
         sampleProg = null;
         displayProg = null;
         postProg = null;
+        oesBlitProg = null;
+        passthroughProg = null;
         uPostEnhance = -1;
+        uOesTexMatrix = -1;
+        oesTex = 0;
         restoreTex = 0;
         restoreW = 0;
         restoreH = 0;
@@ -750,6 +1037,7 @@ public class XingzhiRenderer {
         ProgramInfo info = new ProgramInfo();
         info.program = prog;
         info.uSize = GLES30.glGetUniformLocation(prog, "size");
+        info.uOrigin = GLES30.glGetUniformLocation(prog, "origin");
         info.uArea = GLES30.glGetUniformLocation(prog, "area");
         info.uSplit = GLES30.glGetUniformLocation(prog, "split");
         info.uInset = GLES30.glGetUniformLocation(prog, "inset");
