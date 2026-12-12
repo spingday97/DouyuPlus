@@ -179,7 +179,10 @@ public class XingzhiRenderer {
 
     private final ByteBuffer markerBuf = ByteBuffer.allocateDirect(80 * 4).order(ByteOrder.nativeOrder());
     private final byte[] rowBytes = new byte[80 * 4];
+    private final int[] rowUnsigned = new int[80 * 4];
     private String uploadedTableId = null;
+    private float activeInset = 2.5f;
+    private final XingzhiScriptRuntime.JsMarkerEngine jsMarkerEngine = new XingzhiScriptRuntime.JsMarkerEngine();
 
     public boolean init(SurfaceTexture surfaceTexture) {
         release();
@@ -217,9 +220,26 @@ public class XingzhiRenderer {
             if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;
 
             GLES30.glDisable(GLES30.GL_DITHER);
-            sampleProg = buildProgram(FRAGMENT_COMMON + SAMPLE_PASS);
-            displayProg = buildProgram(FRAGMENT_COMMON + DISPLAY_PASS);
+            XingzhiScriptRuntime.Snapshot snap = XingzhiScriptRuntime.get(null);
+            activeInset = snap.inset;
+            if (snap.hasShaderOverride) {
+                sampleProg = buildProgram(snap.fragmentCommon + snap.samplePass);
+                displayProg = buildProgram(snap.fragmentCommon + snap.displayPass);
+                if (sampleProg == null || displayProg == null) {
+                    Log.w(TAG, "Imported shader failed to compile, falling back to built-in 2.0.7");
+                    sampleProg = buildProgram(FRAGMENT_COMMON + SAMPLE_PASS);
+                    displayProg = buildProgram(FRAGMENT_COMMON + DISPLAY_PASS);
+                } else {
+                    Log.i(TAG, "Loaded hot-updated Xingzhi shader v" + snap.version);
+                }
+            } else {
+                sampleProg = buildProgram(FRAGMENT_COMMON + SAMPLE_PASS);
+                displayProg = buildProgram(FRAGMENT_COMMON + DISPLAY_PASS);
+            }
             if (sampleProg == null || displayProg == null) return false;
+            if (snap.jsMarkerReady && snap.readMarkerJs != null) {
+                jsMarkerEngine.init(snap.readMarkerJs);
+            }
 
             sourceTex = createTexture();
             inverseTex = createTexture();
@@ -300,6 +320,19 @@ public class XingzhiRenderer {
         GLES30.glReadPixels(0, 0, 80, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, markerBuf);
         markerBuf.rewind();
         markerBuf.get(rowBytes);
+
+        for (int idx = 0; idx < rowBytes.length; idx++) {
+            rowUnsigned[idx] = rowBytes[idx] & 0xFF;
+        }
+        XingzhiScriptRuntime.MarkerBridgeResult jsRes = jsMarkerEngine.run(rowUnsigned, tables, wantIds);
+        if (jsRes != null) {
+            ProbeOutcome out = new ProbeOutcome();
+            out.issue = jsRes.issue;
+            out.id = jsRes.id;
+            out.fine = jsRes.fine;
+            out.detected = jsRes.detected;
+            return out;
+        }
 
         wantIds.clear();
         List<byte[]> codes = new ArrayList<>(2);
@@ -462,7 +495,7 @@ public class XingzhiRenderer {
             GLES30.glUniform2f(displayProg.uSize, surfW, surfH);
             GLES30.glUniform4f(displayProg.uArea, ax, ay, aw, ah);
             GLES30.glUniform1f(displayProg.uSplit, 0f);
-            GLES30.glUniform1f(displayProg.uInset, 2.5f);
+            GLES30.glUniform1f(displayProg.uInset, activeInset);
             GLES30.glUniform1f(displayProg.uPreserve, preserve ? 1f : 0f);
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
@@ -485,6 +518,7 @@ public class XingzhiRenderer {
     }
 
     public void release() {
+        jsMarkerEngine.release();
         initialized = false;
         currentSurface = null;
         sourceW = 0;

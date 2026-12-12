@@ -20,6 +20,7 @@ public class DouyuPlusConfig {
     public static final String KEY_DEBUG_MODE = "enable_debug_mode";
     public static final String KEY_XINGZHI = "enable_xingzhi";
     public static final String KEY_XINGZHI_UID = "xingzhi_uid";
+    public static final String KEY_XINGZHI_SCRIPT_RAW = "xingzhi_script_raw";
     public static final String KEY_AI_STRENGTHEN_SGSR_LEVEL = "ai_strengthen_sgsr_level";
     public static final String KEY_AI_STRENGTHEN_CAS_LEVEL = "ai_strengthen_cas_level";
     public static final int DEFAULT_SGSR_LEVEL = 60;
@@ -137,6 +138,18 @@ public class DouyuPlusConfig {
         SharedPreferences prefs = getPrefs(context);
         if (prefs != null) {
             prefs.edit().putString(KEY_XINGZHI_UID, uid == null ? "" : uid).apply();
+        }
+    }
+
+    public static String getXingzhiScriptRaw(Context context) {
+        SharedPreferences prefs = getPrefs(context);
+        return prefs != null ? prefs.getString(KEY_XINGZHI_SCRIPT_RAW, "") : "";
+    }
+
+    public static void setXingzhiScriptRaw(Context context, String raw) {
+        SharedPreferences prefs = getPrefs(context);
+        if (prefs != null) {
+            prefs.edit().putString(KEY_XINGZHI_SCRIPT_RAW, raw == null ? "" : raw).apply();
         }
     }
 

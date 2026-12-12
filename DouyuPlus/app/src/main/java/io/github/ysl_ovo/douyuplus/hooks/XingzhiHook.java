@@ -583,8 +583,9 @@ public class XingzhiHook {
             dlp.topMargin = dp(act, 3);
             bodyLayout.addView(diagTv, dlp);
 
+            XingzhiScriptRuntime.Snapshot snap = XingzhiScriptRuntime.get(act);
             TextView verTv = new TextView(act);
-            verTv.setText("星织 2.0.7");
+            verTv.setText("星织 " + snap.version + (snap.imported ? "（热更新）" : ""));
             verTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
             verTv.setTextColor(Color.parseColor("#637871"));
             LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
@@ -1515,7 +1516,9 @@ public class XingzhiHook {
             startIdx[idx] = () -> {
                 if (!started[index].compareAndSet(false, true) || finalRes.get() != null) return;
                 sGatePool.execute(() -> {
-                    JSONObject r = postJson(type, ENDPOINTS[index] + type, body, 2800);
+                    String[] eps = XingzhiScriptRuntime.get(null).endpoints;
+                    String ep = eps[index < eps.length ? index : 0];
+                    JSONObject r = postJson(type, ep + type, body, 2800);
                     boolean triggerOther = false;
                     boolean scheduleGrace = false;
                     synchronized (lock) {
@@ -1624,6 +1627,8 @@ public class XingzhiHook {
                 String line;
                 while ((line = br.readLine()) != null) sb.append(line);
             }
+            JSONObject jsDecoded = XingzhiScriptRuntime.decodeWithJs(XingzhiScriptRuntime.get(null), type, status, sb.toString());
+            if (jsDecoded != null) return jsDecoded;
             return decodeResponse(type, sb.toString());
         } catch (java.net.SocketTimeoutException e) {
             return failed("TIME");
