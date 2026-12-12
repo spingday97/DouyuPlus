@@ -1,0 +1,530 @@
+name: Batch Patch DouyuPlus
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fix Xingzhi portrait and fullscreen switching
+        run: |
+          python3 - << 'PYEOF'
+          import os
+
+          def replace_exact(path, old, new):
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read()
+              if old not in text:
+                  raise AssertionError("ANCHOR NOT FOUND in " + path + ": " + repr(old[:100]))
+              text = text.replace(old, new, 1)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text)
+
+          base = "DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks"
+
+          # 1. XingzhiRenderer.java: fast EGLSurface resize + same-frame dual-probe (raw vs centered 16:9)
+          r_path = os.path.join(base, "XingzhiRenderer.java")
+          replace_exact(
+              r_path,
+              "        public final int height;\n\n"
+              "        public DrawResult(String issue, String id, int width, int height) {\n"
+              "            this.issue = issue;\n"
+              "            this.id = id;\n"
+              "            this.width = width;\n"
+              "            this.height = height;\n"
+              "        }\n"
+              "    }",
+              "        public final int height;\n"
+              "        public final boolean used169Fit;\n\n"
+              "        public DrawResult(String issue, String id, int width, int height) {\n"
+              "            this(issue, id, width, height, false);\n"
+              "        }\n\n"
+              "        public DrawResult(String issue, String id, int width, int height, boolean used169Fit) {\n"
+              "            this.issue = issue;\n"
+              "            this.id = id;\n"
+              "            this.width = width;\n"
+              "            this.height = height;\n"
+              "            this.used169Fit = used169Fit;\n"
+              "        }\n"
+              "    }\n\n"
+              "    private static final class ProbeOutcome {\n"
+              "        String issue;\n"
+              "        String id;\n"
+              "        boolean fine;\n"
+              "        boolean detected;\n"
+              "    }",
+          )
+          replace_exact(
+              r_path,
+              "    private EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;\n"
+              "    private EGLContext eglContext = EGL14.EGL_NO_CONTEXT;\n"
+              "    private EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;",
+              "    private EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;\n"
+              "    private EGLContext eglContext = EGL14.EGL_NO_CONTEXT;\n"
+              "    private EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;\n"
+              "    private EGLConfig eglConfig = null;",
+          )
+          replace_exact(
+              r_path,
+              "            eglContext = EGL14.eglCreateContext(eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0);",
+              "            eglConfig = configs[0];\n            eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0);",
+          )
+          replace_exact(
+              r_path,
+              "    public boolean isInitialized() {\n        return initialized;\n    }",
+              "    public boolean isInitialized() {\n        return initialized;\n    }\n\n"
+              "    public void updateSurface(SurfaceTexture surfaceTexture) {\n"
+              "        if (surfaceTexture == null) return;\n"
+              "        if (!initialized || eglDisplay == EGL14.EGL_NO_DISPLAY || eglContext == EGL14.EGL_NO_CONTEXT || eglConfig == null) {\n"
+              "            init(surfaceTexture);\n"
+              "            return;\n"
+              "        }\n"
+              "        try {\n"
+              "            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);\n"
+              "            if (eglSurface != EGL14.EGL_NO_SURFACE) {\n"
+              "                EGL14.eglDestroySurface(eglDisplay, eglSurface);\n"
+              "                eglSurface = EGL14.EGL_NO_SURFACE;\n"
+              "            }\n"
+              "            int[] surfAttribs = {EGL14.EGL_NONE};\n"
+              "            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surfaceTexture, surfAttribs, 0);\n"
+              "            if (eglSurface == EGL14.EGL_NO_SURFACE || !EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {\n"
+              "                init(surfaceTexture);\n"
+              "            }\n"
+              "        } catch (Throwable t) {\n"
+              "            init(surfaceTexture);\n"
+              "        }\n"
+              "    }\n\n"
+              "    private ProbeOutcome probeMarker(float ax, float ay, float aw, float ah,\n"
+              "                                     Map<String, byte[]> tables, Set<String> wantIds) {\n"
+              "        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);\n"
+              "        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,\n"
+              "                GLES30.GL_TEXTURE_2D, markerTex, 0);\n"
+              "        GLES30.glViewport(0, 0, 80, 1);\n"
+              "        GLES30.glUseProgram(sampleProg.program);\n"
+              "        GLES30.glUniform2f(sampleProg.uSize, 80f, 1f);\n"
+              "        GLES30.glUniform4f(sampleProg.uArea, ax, ay, aw, ah);\n"
+              "        GLES30.glUniform1f(sampleProg.uSplit, 0f);\n"
+              "        GLES30.glUniform1f(sampleProg.uInset, 0f);\n"
+              "        GLES30.glUniform1f(sampleProg.uPreserve, 0f);\n"
+              "        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);\n"
+              "        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);\n"
+              "        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);\n\n"
+              "        markerBuf.rewind();\n"
+              "        GLES30.glReadPixels(0, 0, 80, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, markerBuf);\n"
+              "        markerBuf.rewind();\n"
+              "        markerBuf.get(rowBytes);\n\n"
+              "        List<byte[]> codes = new ArrayList<>(2);\n"
+              "        boolean detected = false;\n"
+              "        for (int half = 0; half < 2; half++) {\n"
+              "            byte[] data = new byte[5];\n"
+              "            int hi = 0, lo = 0;\n"
+              "            boolean clear = true;\n"
+              "            for (int i = 0; i < 40; i++) {\n"
+              "                int j = (half * 40 + i) * 4;\n"
+              "                int avg = ((rowBytes[j] & 0xFF) + (rowBytes[j + 1] & 0xFF) + (rowBytes[j + 2] & 0xFF)) / 3;\n"
+              "                if (avg > 84 && avg < 171) clear = false;\n"
+              "                if (avg >= 128) {\n"
+              "                    data[i >> 3] |= (byte) (128 >> (i % 8));\n"
+              "                    hi++;\n"
+              "                } else {\n"
+              "                    lo++;\n"
+              "                }\n"
+              "            }\n"
+              "            if (!clear || hi == 0 || lo == 0) continue;\n"
+              "            detected = true;\n"
+              "            String id = toHex(data);\n"
+              "            wantIds.add(id);\n"
+              "            if (tables.containsKey(id)) {\n"
+              "                codes.add(data);\n"
+              "            }\n"
+              "        }\n\n"
+              "        ProbeOutcome out = new ProbeOutcome();\n"
+              "        out.detected = detected;\n"
+              "        if (codes.isEmpty()) {\n"
+              "            out.issue = detected ? \"missing\" : \"marker\";\n"
+              "        } else if (codes.size() == 2 && !Arrays.equals(codes.get(0), codes.get(1))) {\n"
+              "            out.issue = \"marker\";\n"
+              "        } else {\n"
+              "            byte[] code = codes.get(0);\n"
+              "            out.fine = (code[0] & 0x80) != 0;\n"
+              "            out.id = toHex(code);\n"
+              "        }\n"
+              "        return out;\n"
+              "    }",
+          )
+          replace_exact(
+              r_path,
+              "            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);\n"
+              "            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,\n"
+              "                    GLES30.GL_TEXTURE_2D, markerTex, 0);\n"
+              "            GLES30.glViewport(0, 0, 80, 1);\n"
+              "            GLES30.glUseProgram(sampleProg.program);\n"
+              "            GLES30.glUniform2f(sampleProg.uSize, 80f, 1f);\n"
+              "            GLES30.glUniform4f(sampleProg.uArea, ax, ay, aw, ah);\n"
+              "            GLES30.glUniform1f(sampleProg.uSplit, 0f);\n"
+              "            GLES30.glUniform1f(sampleProg.uInset, 0f);\n"
+              "            GLES30.glUniform1f(sampleProg.uPreserve, 0f);\n"
+              "            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);\n"
+              "            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);\n"
+              "            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);\n\n"
+              "            markerBuf.rewind();\n"
+              "            GLES30.glReadPixels(0, 0, 80, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, markerBuf);\n"
+              "            markerBuf.rewind();\n"
+              "            markerBuf.get(rowBytes);\n\n"
+              "            List<byte[]> codes = new ArrayList<>(2);\n"
+              "            boolean detected = false;\n"
+              "            for (int half = 0; half < 2; half++) {\n"
+              "                byte[] data = new byte[5];\n"
+              "                int hi = 0, lo = 0;\n"
+              "                boolean clear = true;\n"
+              "                for (int i = 0; i < 40; i++) {\n"
+              "                    int j = (half * 40 + i) * 4;\n"
+              "                    int avg = ((rowBytes[j] & 0xFF) + (rowBytes[j + 1] & 0xFF) + (rowBytes[j + 2] & 0xFF)) / 3;\n"
+              "                    if (avg > 84 && avg < 171) clear = false;\n"
+              "                    if (avg >= 128) {\n"
+              "                        data[i >> 3] |= (byte) (128 >> (i % 8));\n"
+              "                        hi++;\n"
+              "                    } else {\n"
+              "                        lo++;\n"
+              "                    }\n"
+              "                }\n"
+              "                if (!clear || hi == 0 || lo == 0) continue;\n"
+              "                detected = true;\n"
+              "                String id = toHex(data);\n"
+              "                wantIds.add(id);\n"
+              "                if (tables.containsKey(id)) {\n"
+              "                    codes.add(data);\n"
+              "                }\n"
+              "            }\n\n"
+              "            int outW = Math.round(aw);\n"
+              "            int outH = Math.round(ah);\n"
+              "            String id = null;\n"
+              "            boolean fine = false;\n"
+              "            String transientIssue = null;\n"
+              "            if (codes.isEmpty()) {\n"
+              "                transientIssue = detected ? \"missing\" : \"marker\";\n"
+              "            } else if (codes.size() == 2 && !Arrays.equals(codes.get(0), codes.get(1))) {\n"
+              "                transientIssue = \"marker\";\n"
+              "            } else {\n"
+              "                byte[] code = codes.get(0);\n"
+              "                fine = (code[0] & 0x80) != 0;\n"
+              "                id = toHex(code);\n"
+              "            }\n"
+              "            if (transientIssue != null) {\n"
+              "                // 1.5秒内遇到单帧同步条噪声或切表过渡时，沿用上一有效表继续渲染，避免频繁闪烁花屏\n"
+              "                if (lastValidId != null && tables.containsKey(lastValidId)\n"
+              "                        && System.currentTimeMillis() - lastValidAt < 1500L) {\n"
+              "                    id = lastValidId;\n"
+              "                    fine = lastValidFine;\n"
+              "                } else {\n"
+              "                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);\n"
+              "                    return new DrawResult(transientIssue, null, outW, outH);\n"
+              "                }\n"
+              "            } else {\n"
+              "                lastValidId = id;\n"
+              "                lastValidFine = fine;\n"
+              "                lastValidAt = System.currentTimeMillis();\n"
+              "            }",
+              "            boolean used169Fit = false;\n"
+              "            ProbeOutcome probe = probeMarker(ax, ay, aw, ah, tables, wantIds);\n"
+              "            if (\"marker\".equals(probe.issue)) {\n"
+              "                float ratio = (float) bw / bh;\n"
+              "                float target = 16f / 9f;\n"
+              "                if (Math.abs(ratio - target) > 0.03f) {\n"
+              "                    float fx = 0f, fy = 0f, fw = 1f, fh = 1f;\n"
+              "                    if (ratio > target) {\n"
+              "                        fw = target / ratio;\n"
+              "                        fx = (1f - fw) * 0.5f;\n"
+              "                    } else {\n"
+              "                        fh = ratio / target;\n"
+              "                        fy = (1f - fh) * 0.5f;\n"
+              "                    }\n"
+              "                    float fax = (fx + cropX * fw) * bw;\n"
+              "                    float fay = (fy + cropY * fh) * bh;\n"
+              "                    float faw = (cropW * fw) * bw;\n"
+              "                    float fah = (cropH * fh) * bh;\n"
+              "                    ProbeOutcome alt = probeMarker(fax, fay, faw, fah, tables, wantIds);\n"
+              "                    if (alt.issue == null || alt.detected) {\n"
+              "                        probe = alt;\n"
+              "                        ax = fax; ay = fay; aw = faw; ah = fah;\n"
+              "                        used169Fit = true;\n"
+              "                    }\n"
+              "                }\n"
+              "            }\n\n"
+              "            int outW = Math.round(aw);\n"
+              "            int outH = Math.round(ah);\n"
+              "            String id = probe.id;\n"
+              "            boolean fine = probe.fine;\n"
+              "            String transientIssue = probe.issue;\n"
+              "            if (transientIssue != null) {\n"
+              "                if (lastValidId != null && tables.containsKey(lastValidId)\n"
+              "                        && System.currentTimeMillis() - lastValidAt < 1500L) {\n"
+              "                    id = lastValidId;\n"
+              "                    fine = lastValidFine;\n"
+              "                } else {\n"
+              "                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);\n"
+              "                    return new DrawResult(transientIssue, null, outW, outH, used169Fit);\n"
+              "                }\n"
+              "            } else {\n"
+              "                lastValidId = id;\n"
+              "                lastValidFine = fine;\n"
+              "                lastValidAt = System.currentTimeMillis();\n"
+              "            }",
+          )
+          replace_exact(
+              r_path,
+              "            return new DrawResult(null, id, outW, outH);",
+              "            return new DrawResult(null, id, outW, outH, used169Fit);",
+          )
+          replace_exact(
+              r_path,
+              "        eglSurface = EGL14.EGL_NO_SURFACE;",
+              "        eglSurface = EGL14.EGL_NO_SURFACE;\n        eglConfig = null;",
+          )
+
+          # 2. XingzhiHook.java: fix portrait <-> fullscreen reparenting, EGL resize, layout tracking, panel clamp & dual-probe sync
+          xz_path = os.path.join(base, "XingzhiHook.java")
+          replace_exact(
+              xz_path,
+              "import android.content.Context;",
+              "import android.content.Context;\nimport android.content.res.Configuration;",
+          )
+          replace_exact(
+              xz_path,
+              "            XposedHelpers.findAndHookMethod(Activity.class, \"onDestroy\", new XC_MethodHook() {",
+              "            XposedHelpers.findAndHookMethod(Activity.class, \"onConfigurationChanged\", Configuration.class, new XC_MethodHook() {\n"
+              "                @Override\n"
+              "                protected void afterHookedMethod(MethodHookParam param) {\n"
+              "                    Activity act = (Activity) param.thisObject;\n"
+              "                    if (sSession != null && sSession.isFor(act)) {\n"
+              "                        sMain.post(() -> sSession.onOrientationChanged());\n"
+              "                        sMain.postDelayed(() -> {\n"
+              "                            if (sSession != null && sSession.isFor(act)) sSession.onOrientationChanged();\n"
+              "                        }, 180);\n"
+              "                        sMain.postDelayed(() -> {\n"
+              "                            if (sSession != null && sSession.isFor(act)) sSession.onOrientationChanged();\n"
+              "                        }, 500);\n"
+              "                    }\n"
+              "                }\n"
+              "            });\n\n"
+              "            XposedHelpers.findAndHookMethod(Activity.class, \"onDestroy\", new XC_MethodHook() {",
+          )
+          replace_exact(
+              xz_path,
+              "        private volatile boolean use169Fit = true;\n        private volatile int markerMissStreak = 0;\n        private volatile int lastFitW = 0, lastFitH = 0;",
+              "        private volatile boolean use169Fit = false;",
+          )
+          replace_exact(
+              xz_path,
+              "                if (auth != null && hasCrop && System.currentTimeMillis() < goodUntil\n"
+              "                        && trackedVideoView != null && overlayView != null && renderer.isInitialized()) {\n"
+              "                    captureAndDraw();\n"
+              "                }",
+              "                if (auth != null && hasCrop && System.currentTimeMillis() < goodUntil\n"
+              "                        && trackedVideoView != null && overlayView != null) {\n"
+              "                    positionOverlay();\n"
+              "                    if (renderer.isInitialized()) {\n"
+              "                        captureAndDraw();\n"
+              "                    }\n"
+              "                }",
+          )
+          replace_exact(
+              xz_path,
+              "        void pauseCapture() {\n            paused = true;\n            if (overlayView != null) overlayView.setAlpha(0f);\n        }",
+              "        void onOrientationChanged() {\n"
+              "            if (detached) return;\n"
+              "            if (panelRoot != null) {\n"
+              "                panelRoot.setTranslationX(0f);\n"
+              "                panelRoot.setTranslationY(0f);\n"
+              "                panelRoot.bringToFront();\n"
+              "            }\n"
+              "            updatePanelAppearance();\n"
+              "            if (hasCrop && System.currentTimeMillis() < goodUntil) {\n"
+              "                ensureVideoAttached();\n"
+              "            }\n"
+              "        }\n\n"
+              "        void pauseCapture() {\n            paused = true;\n            if (overlayView != null) overlayView.setAlpha(0f);\n        }",
+          )
+          replace_exact(
+              xz_path,
+              "            if (v != trackedVideoView) {\n"
+              "                detachVideoListener();\n"
+              "                trackedVideoView = v;\n"
+              "                videoLayoutListener = (view, l, t, r, b, ol, ot, or, ob) -> positionOverlay();\n"
+              "                trackedVideoView.addOnLayoutChangeListener(videoLayoutListener);\n"
+              "                attachOverlayView(act, trackedVideoView);\n"
+              "            }\n"
+              "            positionOverlay();",
+              "            ViewGroup wantContainer = (v.getParent() instanceof FrameLayout)\n"
+              "                    ? (FrameLayout) v.getParent()\n"
+              "                    : (ViewGroup) act.findViewById(android.R.id.content);\n"
+              "            boolean needReattach = (v != trackedVideoView)\n"
+              "                    || overlayView == null\n"
+              "                    || !overlayView.isAttachedToWindow()\n"
+              "                    || overlayView.getParent() != wantContainer;\n"
+              "            if (needReattach) {\n"
+              "                detachVideoListener();\n"
+              "                trackedVideoView = v;\n"
+              "                videoLayoutListener = (view, l, t, r, b, ol, ot, or, ob) -> positionOverlay();\n"
+              "                trackedVideoView.addOnLayoutChangeListener(videoLayoutListener);\n"
+              "                attachOverlayView(act, trackedVideoView);\n"
+              "            }\n"
+              "            positionOverlay();",
+          )
+          replace_exact(
+              xz_path,
+              "                @Override\n"
+              "                public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}",
+              "                @Override\n"
+              "                public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {\n"
+              "                    if (width > 0 && height > 0) {\n"
+              "                        surface.setDefaultBufferSize(width, height);\n"
+              "                        glHandler.post(() -> renderer.updateSurface(surface));\n"
+              "                    }\n"
+              "                }",
+          )
+          replace_exact(
+              xz_path,
+              "            if (container != null) {\n"
+              "                container.addView(overlayView, new FrameLayout.LayoutParams(1, 1));\n"
+              "            }",
+              "            if (container != null) {\n"
+              "                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.LEFT);\n"
+              "                int idx = (videoView.getParent() == container) ? container.indexOfChild(videoView) + 1 : -1;\n"
+              "                if (idx >= 0 && idx <= container.getChildCount()) {\n"
+              "                    container.addView(overlayView, idx, lp);\n"
+              "                } else {\n"
+              "                    container.addView(overlayView, lp);\n"
+              "                }\n"
+              "                positionOverlay();\n"
+              "            }",
+          )
+          replace_exact(
+              xz_path,
+              "            if (vw != lastFitW || vh != lastFitH) {\n"
+              "                lastFitW = vw;\n"
+              "                lastFitH = vh;\n"
+              "                use169Fit = true;\n"
+              "                markerMissStreak = 0;\n"
+              "            }\n"
+              "            float[] ec = effectiveCrop(vw, vh);\n"
+              "            int left = (vLoc[0] - pLoc[0]) + Math.round(ec[0] * vw);\n"
+              "            int top = (vLoc[1] - pLoc[1]) + Math.round(ec[1] * vh);\n"
+              "            int w = Math.max(1, Math.round(ec[2] * vw));\n"
+              "            int h = Math.max(1, Math.round(ec[3] * vh));\n\n"
+              "            ViewGroup.LayoutParams rawLp = overlayView.getLayoutParams();\n"
+              "            if (rawLp instanceof ViewGroup.MarginLayoutParams) {\n"
+              "                ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) rawLp;\n"
+              "                if (lp.leftMargin != left || lp.topMargin != top || lp.width != w || lp.height != h) {\n"
+              "                    lp.leftMargin = left;\n"
+              "                    lp.topMargin = top;\n"
+              "                    lp.width = w;\n"
+              "                    lp.height = h;\n"
+              "                    overlayView.setLayoutParams(lp);\n"
+              "                }\n"
+              "            }",
+              "            float[] ec = effectiveCrop(vw, vh);\n"
+              "            int left = (vLoc[0] - pLoc[0]) + Math.round(ec[0] * vw);\n"
+              "            int top = (vLoc[1] - pLoc[1]) + Math.round(ec[1] * vh);\n"
+              "            int w = Math.max(1, Math.round(ec[2] * vw));\n"
+              "            int h = Math.max(1, Math.round(ec[3] * vh));\n\n"
+              "            ViewGroup.LayoutParams rawLp = overlayView.getLayoutParams();\n"
+              "            if (rawLp instanceof ViewGroup.MarginLayoutParams) {\n"
+              "                ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) rawLp;\n"
+              "                boolean gravityFix = false;\n"
+              "                if (lp instanceof FrameLayout.LayoutParams) {\n"
+              "                    FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) lp;\n"
+              "                    if (flp.gravity != (Gravity.TOP | Gravity.LEFT)) {\n"
+              "                        flp.gravity = Gravity.TOP | Gravity.LEFT;\n"
+              "                        gravityFix = true;\n"
+              "                    }\n"
+              "                }\n"
+              "                if (gravityFix || lp.leftMargin != left || lp.topMargin != top || lp.width != w || lp.height != h) {\n"
+              "                    lp.leftMargin = left;\n"
+              "                    lp.topMargin = top;\n"
+              "                    lp.width = w;\n"
+              "                    lp.height = h;\n"
+              "                    overlayView.setLayoutParams(lp);\n"
+              "                }\n"
+              "            }",
+          )
+          replace_exact(
+              xz_path,
+              "                float[] ec = effectiveCrop(bmp.getWidth(), bmp.getHeight());\n"
+              "                XingzhiRenderer.DrawResult info = renderer.draw(bmp, ec[0], ec[1], ec[2], ec[3], tables, wantIds, preserveDetail);\n"
+              "                long now = System.currentTimeMillis();\n"
+              "                if (info.issue == null) {\n"
+              "                    wantIds.clear();\n"
+              "                    markerMissStreak = 0;\n"
+              "                    lastOkAt = now;",
+              "                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail);\n"
+              "                long now = System.currentTimeMillis();\n"
+              "                if (info.issue == null) {\n"
+              "                    wantIds.clear();\n"
+              "                    lastOkAt = now;\n"
+              "                    if (use169Fit != info.used169Fit) {\n"
+              "                        use169Fit = info.used169Fit;\n"
+              "                        sMain.post(this::positionOverlay);\n"
+              "                    }",
+          )
+          replace_exact(
+              xz_path,
+              "                    if (\"marker\".equals(info.issue)) {\n"
+              "                        currentId = \"\";\n"
+              "                        if (headCrop != null) setRegion(headCrop);\n"
+              "                        float ratio = (float) bmp.getWidth() / Math.max(1, bmp.getHeight());\n"
+              "                        if (Math.abs(ratio - (16f / 9f)) > 0.03f && ++markerMissStreak >= 4) {\n"
+              "                            markerMissStreak = 0;\n"
+              "                            use169Fit = !use169Fit;\n"
+              "                            sMain.post(this::positionOverlay);\n"
+              "                        }\n"
+              "                    }",
+              "                    if (\"marker\".equals(info.issue)) {\n"
+              "                        currentId = \"\";\n"
+              "                        if (headCrop != null) setRegion(headCrop);\n"
+              "                    } else if (use169Fit != info.used169Fit) {\n"
+              "                        use169Fit = info.used169Fit;\n"
+              "                        sMain.post(this::positionOverlay);\n"
+              "                    }",
+          )
+          replace_exact(
+              xz_path,
+              "                if (v == null || v.getVisibility() != View.VISIBLE) continue;\n"
+              "                if (OVERLAY_TAG.equals(v.getTag())) continue;\n"
+              "                if (v instanceof SurfaceView || v instanceof TextureView) {\n"
+              "                    int w = v.getWidth();\n"
+              "                    int h = v.getHeight();\n"
+              "                    if (w > 240 && h > 135 && w * h > bestArea) {\n"
+              "                        bestArea = w * h;\n"
+              "                        best = v;\n"
+              "                    }\n"
+              "                }",
+              "                if (v == null || v.getVisibility() != View.VISIBLE) continue;\n"
+              "                if (OVERLAY_TAG.equals(v.getTag())) continue;\n"
+              "                if (v instanceof SurfaceView || v instanceof TextureView) {\n"
+              "                    if (!v.isShown()) continue;\n"
+              "                    if (v instanceof SurfaceView) {\n"
+              "                        SurfaceView sv = (SurfaceView) v;\n"
+              "                        Surface sf = sv.getHolder() != null ? sv.getHolder().getSurface() : null;\n"
+              "                        if (sf == null || !sf.isValid()) continue;\n"
+              "                    }\n"
+              "                    int w = v.getWidth();\n"
+              "                    int h = v.getHeight();\n"
+              "                    if (w > 240 && h > 135 && w * h > bestArea) {\n"
+              "                        bestArea = w * h;\n"
+              "                        best = v;\n"
+              "                    }\n"
+              "                }",
+          )
+          print("PORTRAIT/FULLSCREEN FIXES APPLIED CLEANLY")
+          PYEOF
+      - name: Commit and cleanup workflow
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git rm -f .github/workflows/batch_patch_douyuplus.yml
+          git add -A
+          git commit -m "fix(xingzhi): reliable portrait <-> fullscreen switching with EGL resize, container reattach & same-frame dual-probe"
+          git push
