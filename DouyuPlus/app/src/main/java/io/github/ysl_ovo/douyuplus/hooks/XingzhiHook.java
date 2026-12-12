@@ -120,6 +120,9 @@ public class XingzhiHook {
                     if (!DouyuPlusConfig.isXingzhiEnabled()) return;
                     Activity act = (Activity) param.thisObject;
                     if (!isPlayerActivity(act)) return;
+                    if (sSession != null && sSession.isFor(act)) {
+                        sSession.resumeCapture();
+                    }
                     sMain.postDelayed(() -> {
                         if (!act.isFinishing() && !act.isDestroyed()) {
                             onRoomSignal(act, resolveGlobalRoomId(act));
@@ -294,7 +297,11 @@ public class XingzhiHook {
         private final Runnable frameTicker = new Runnable() {
             @Override
             public void run() {
-                if (detached || paused) return;
+                if (detached) return;
+                if (paused) {
+                    sMain.postDelayed(this, 200);
+                    return;
+                }
                 if (auth != null && hasCrop && System.currentTimeMillis() < goodUntil
                         && trackedVideoView != null && overlayView != null && renderer.isInitialized()) {
                     captureAndDraw();
@@ -323,7 +330,21 @@ public class XingzhiHook {
         }
 
         void resumeCapture() {
+            if (detached) return;
             paused = false;
+            frameInFlight = false;
+            nextPollAt = 0;
+            sMain.removeCallbacks(frameTicker);
+            sMain.postDelayed(frameTicker, 80);
+            if (overlayView != null && overlayView.isAvailable() && !renderer.isInitialized()) {
+                final SurfaceTexture st = overlayView.getSurfaceTexture();
+                if (st != null) {
+                    glHandler.post(() -> renderer.init(st));
+                }
+            }
+            if (auth != null) {
+                maybePoll();
+            }
         }
 
         void attachPanel() {
