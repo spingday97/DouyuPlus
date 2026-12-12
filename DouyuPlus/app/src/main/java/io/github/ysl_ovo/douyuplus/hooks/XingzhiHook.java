@@ -168,6 +168,9 @@ public class XingzhiHook {
                         sMain.postDelayed(() -> {
                             if (sSession != null && sSession.isFor(act)) sSession.onOrientationChanged();
                         }, 500);
+                        sMain.postDelayed(() -> {
+                            if (sSession != null && sSession.isFor(act)) sSession.onOrientationChanged();
+                        }, 900);
                     }
                 }
             });
@@ -1080,7 +1083,13 @@ public class XingzhiHook {
             if (needReattach) {
                 detachVideoListener();
                 trackedVideoView = v;
-                videoLayoutListener = (view, l, t, r, b, ol, ot, or, ob) -> positionOverlay();
+                videoLayoutListener = (view, l, t, r, b, ol, ot, or, ob) -> {
+                    if (l != ol || t != ot || r != or || b != ob) {
+                        sMain.post(() -> {
+                            if (!detached) positionOverlay();
+                        });
+                    }
+                };
                 trackedVideoView.addOnLayoutChangeListener(videoLayoutListener);
                 attachOverlayView(act, trackedVideoView);
             }
@@ -1138,10 +1147,17 @@ public class XingzhiHook {
             if (coverView != null) positionTargetView(coverView);
         }
 
-        private void positionTargetView(View target) {
+        private void positionTargetView(final View target) {
             if (trackedVideoView == null || target == null || !hasCrop) return;
-            ViewGroup parent = (ViewGroup) target.getParent();
+            final ViewGroup parent = (ViewGroup) target.getParent();
             if (parent == null) return;
+
+            if (target.isInLayout() || parent.isInLayout()) {
+                target.post(() -> {
+                    if (!detached) positionTargetView(target);
+                });
+                return;
+            }
 
             int vw = trackedVideoView.getWidth();
             int vh = trackedVideoView.getHeight();
@@ -1163,16 +1179,28 @@ public class XingzhiHook {
                 if (lp instanceof FrameLayout.LayoutParams) {
                     FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) lp;
                     if (flp.gravity != (Gravity.TOP | Gravity.LEFT)) {
-                        flp.gravity = Gravity.TOP | Gravity.LEFT;
                         gravityFix = true;
                     }
                 }
-                if (gravityFix || lp.leftMargin != left || lp.topMargin != top || lp.width != w || lp.height != h) {
-                    lp.leftMargin = left;
-                    lp.topMargin = top;
-                    lp.width = w;
-                    lp.height = h;
-                    target.setLayoutParams(lp);
+                boolean lpMismatch = gravityFix || lp.leftMargin != left || lp.topMargin != top
+                        || lp.width != w || lp.height != h;
+                boolean actualMismatch = target.getWidth() != w || target.getHeight() != h
+                        || target.getLeft() != left || target.getTop() != top;
+                if (lpMismatch || actualMismatch) {
+                    if (lp instanceof FrameLayout.LayoutParams) {
+                        FrameLayout.LayoutParams fresh = new FrameLayout.LayoutParams(w, h, Gravity.TOP | Gravity.LEFT);
+                        fresh.leftMargin = left;
+                        fresh.topMargin = top;
+                        target.setLayoutParams(fresh);
+                    } else {
+                        lp.leftMargin = left;
+                        lp.topMargin = top;
+                        lp.width = w;
+                        lp.height = h;
+                        target.setLayoutParams(lp);
+                    }
+                    target.requestLayout();
+                    parent.requestLayout();
                 }
             }
         }
