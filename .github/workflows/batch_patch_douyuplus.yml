@@ -1,0 +1,990 @@
+name: Batch Patch DouyuPlus
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Apply Xingzhi zero-copy rendering patch
+        run: |
+          python3 - << 'PYEOF'
+          import os
+
+          def replace_exact(path, old, new):
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read()
+              if old not in text:
+                  raise AssertionError("ANCHOR NOT FOUND in " + path + ": " + repr(old[:120]))
+              if text.count(old) > 1:
+                  raise AssertionError("ANCHOR NOT UNIQUE in " + path + ": " + repr(old[:120]))
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text.replace(old, new, 1))
+
+          root_dir = os.environ.get("PATCH_ROOT", "DouyuPlus")
+          pkg_dir = os.path.join(root_dir, "app/src/main/java/io/github/ysl_ovo/douyuplus")
+          hooks_dir = os.path.join(pkg_dir, "hooks")
+
+          # 1. DouyuPlusConfig.java: add KEY_XINGZHI_ZERO_COPY (default true)
+          cfg_path = os.path.join(pkg_dir, "DouyuPlusConfig.java")
+          replace_exact(
+              cfg_path,
+              '    public static final String KEY_XINGZHI_ENHANCE = "xingzhi_enhance";',
+              '    public static final String KEY_XINGZHI_ENHANCE = "xingzhi_enhance";\n    public static final String KEY_XINGZHI_ZERO_COPY = "xingzhi_zero_copy";',
+          )
+          replace_exact(
+              cfg_path,
+              '''    public static boolean isXingzhiEnhanceEnabled() {
+                  return isEnabled(KEY_XINGZHI_ENHANCE, true);
+              }''',
+              '''    public static boolean isXingzhiEnhanceEnabled() {
+                  return isEnabled(KEY_XINGZHI_ENHANCE, true);
+              }
+
+              public static boolean isXingzhiZeroCopyEnabled() {
+                  return isEnabled(KEY_XINGZHI_ZERO_COPY, true);
+              }''',
+          )
+
+          # 2. SettingsHook.java: add zero-copy toggle row
+          set_path = os.path.join(hooks_dir, "SettingsHook.java")
+          replace_exact(
+              set_path,
+              '''                DouyuPlusConfig.KEY_XINGZHI_CAPTURE_2K,
+                          false
+                  );
+                  addXingzhiScriptRow(activity, root);''',
+              '''                DouyuPlusConfig.KEY_XINGZHI_CAPTURE_2K,
+                          false
+                  );
+                  addSwitchRow(
+                          activity,
+                          root,
+                          "星织 · 零拷贝直连渲染",
+                          "绕过 PixelCopy 直接从解码器 Surface 零拷贝渲染（满帧低延迟低功耗，自动兜底回退；若遇黑屏可关闭）",
+                          DouyuPlusConfig.KEY_XINGZHI_ZERO_COPY,
+                          true
+                  );
+                  addXingzhiScriptRow(activity, root);''',
+          )
+
+          # 3. XingzhiRenderer.java: add origin uniform, OES blit & passthrough shaders, initForSurface, drawZeroCopyFrame
+          r_path = os.path.join(hooks_dir, "XingzhiRenderer.java")
+          replace_exact(
+              r_path,
+              'import android.opengl.GLES30;',
+              'import android.opengl.GLES11Ext;\nimport android.opengl.GLES30;\nimport android.view.Surface;',
+          )
+          replace_exact(
+              r_path,
+              '            + "uniform sampler2D frame, layoutMap, bits;\\n"\n            + "uniform vec2 size;\\n"',
+              '            + "uniform sampler2D frame, layoutMap, bits;\\n"\n            + "uniform vec2 size, origin;\\n"',
+          )
+          replace_exact(
+              r_path,
+              '            + "  vec2 uv=gl_FragCoord.xy/size;\\n"',
+              '            + "  vec2 uv=(gl_FragCoord.xy-origin)/size;\\n"',
+          )
+          replace_exact(
+              r_path,
+              '''            + "uniform vec2 size;\\n"
+                      + "uniform float enhance;\\n"
+                      + "out vec4 pixel;\\n"
+                      + "float lumaOf(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}\\n"
+                      + "float hash12(vec2 p){\\n"
+                      + "  vec3 p3=fract(vec3(p.xyx)*0.1031);\\n"
+                      + "  p3+=dot(p3,p3.yzx+33.33);\\n"
+                      + "  return fract((p3.x+p3.y)*p3.z);\\n"
+                      + "}\\n"
+                      + "void main(){\\n"
+                      + "  ivec2 dim=textureSize(frame,0);\\n"
+                      + "  ivec2 p=clamp(ivec2(gl_FragCoord.xy),ivec2(0),dim-1);\\n"''',
+              '''            + "uniform vec2 size, origin;\\n"
+                      + "uniform float enhance;\\n"
+                      + "out vec4 pixel;\\n"
+                      + "float lumaOf(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}\\n"
+                      + "float hash12(vec2 p){\\n"
+                      + "  vec3 p3=fract(vec3(p.xyx)*0.1031);\\n"
+                      + "  p3+=dot(p3,p3.yzx+33.33);\\n"
+                      + "  return fract((p3.x+p3.y)*p3.z);\\n"
+                      + "}\\n"
+                      + "void main(){\\n"
+                      + "  ivec2 dim=textureSize(frame,0);\\n"
+                      + "  ivec2 p=clamp(ivec2(gl_FragCoord.xy-origin),ivec2(0),dim-1);\\n"''',
+          )
+          replace_exact(
+              r_path,
+              '''            + "  pixel=vec4(outCol,1.);\\n"
+                      + "}\\n";''',
+              '''            + "  pixel=vec4(outCol,1.);\\n"
+                      + "}\\n";
+
+              private static final String OES_BLIT_PASS =
+                      "#version 300 es\\n"
+                      + "#extension GL_OES_EGL_image_external_essl3 : require\\n"
+                      + "precision highp float;\\n"
+                      + "uniform samplerExternalOES oesFrame;\\n"
+                      + "uniform vec2 size;\\n"
+                      + "uniform mat4 texMatrix;\\n"
+                      + "out vec4 pixel;\\n"
+                      + "void main(){\\n"
+                      + "  vec2 uv=gl_FragCoord.xy/size;\\n"
+                      + "  vec2 flipped=vec2(uv.x,1.-uv.y);\\n"
+                      + "  vec2 oesUv=(texMatrix*vec4(flipped,0.,1.)).xy;\\n"
+                      + "  pixel=texture(oesFrame,oesUv);\\n"
+                      + "}\\n";
+
+              private static final String PASSTHROUGH_PASS =
+                      "#version 300 es\\n"
+                      + "precision highp float;\\n"
+                      + "precision highp int;\\n"
+                      + "precision highp sampler2D;\\n"
+                      + "uniform sampler2D frame;\\n"
+                      + "uniform vec2 size;\\n"
+                      + "out vec4 pixel;\\n"
+                      + "void main(){\\n"
+                      + "  vec2 uv=gl_FragCoord.xy/size;\\n"
+                      + "  ivec2 dim=textureSize(frame,0);\\n"
+                      + "  vec2 p=vec2(uv.x,1.-uv.y)*vec2(dim)-0.5;\\n"
+                      + "  vec2 f=floor(p);\\n"
+                      + "  vec2 t=p-f;\\n"
+                      + "  ivec2 p0=clamp(ivec2(f),ivec2(0),dim-1);\\n"
+                      + "  ivec2 p1=clamp(ivec2(f)+1,ivec2(0),dim-1);\\n"
+                      + "  vec3 a=texelFetch(frame,ivec2(p0.x,p0.y),0).rgb;\\n"
+                      + "  vec3 b=texelFetch(frame,ivec2(p1.x,p0.y),0).rgb;\\n"
+                      + "  vec3 d=texelFetch(frame,ivec2(p0.x,p1.y),0).rgb;\\n"
+                      + "  vec3 e=texelFetch(frame,ivec2(p1.x,p1.y),0).rgb;\\n"
+                      + "  pixel=vec4(mix(mix(a,b,t.x),mix(d,e,t.x),t.y),1.);\\n"
+                      + "}\\n";''',
+          )
+          replace_exact(
+              r_path,
+              '''    private static final class ProgramInfo {
+                  int program;
+                  int uSize;''',
+              '''    private static final class ProgramInfo {
+                  int program;
+                  int uSize;
+                  int uOrigin;''',
+          )
+          replace_exact(
+              r_path,
+              '''    private ProgramInfo postProg;
+              private int uPostEnhance = -1;
+              private int sourceTex;''',
+              '''    private ProgramInfo postProg;
+              private ProgramInfo oesBlitProg;
+              private ProgramInfo passthroughProg;
+              private int uPostEnhance = -1;
+              private int uOesTexMatrix = -1;
+              private int oesTex;
+              private int sourceTex;''',
+          )
+          replace_exact(
+              r_path,
+              '    public boolean init(SurfaceTexture surfaceTexture) {',
+              '''    public int getOesTexId() {
+                  return oesTex;
+              }
+
+              public boolean initForSurface(Surface surface) {
+                  return initInternal(surface, null, true);
+              }
+
+              public boolean init(SurfaceTexture surfaceTexture) {
+                  return initInternal(null, surfaceTexture, false);
+              }
+
+              private boolean initInternal(Surface rawSurface, SurfaceTexture surfaceTexture, boolean zeroCopy) {''',
+          )
+          replace_exact(
+              r_path,
+              '            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], surfaceTexture, surfAttribs, 0);',
+              '            Object winTarget = rawSurface != null ? (Object) rawSurface : (Object) surfaceTexture;\n            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], winTarget, surfAttribs, 0);',
+          )
+          replace_exact(
+              r_path,
+              '''            restoreTex = createTexture();
+                      restoreW = 0;
+                      restoreH = 0;''',
+              '''            restoreTex = createTexture();
+                      restoreW = 0;
+                      restoreH = 0;
+                      if (zeroCopy) {
+                          oesBlitProg = buildProgram(OES_BLIT_PASS);
+                          passthroughProg = buildProgram(PASSTHROUGH_PASS);
+                          if (oesBlitProg == null || passthroughProg == null) {
+                              release();
+                              return false;
+                          }
+                          GLES30.glUseProgram(oesBlitProg.program);
+                          GLES30.glUniform1i(GLES30.glGetUniformLocation(oesBlitProg.program, "oesFrame"), 0);
+                          uOesTexMatrix = GLES30.glGetUniformLocation(oesBlitProg.program, "texMatrix");
+                          int[] oIds = new int[1];
+                          GLES30.glGenTextures(1, oIds, 0);
+                          oesTex = oIds[0];
+                          GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                          GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex);
+                          GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+                          GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+                          GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+                          GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+                      }''',
+          )
+          replace_exact(
+              r_path,
+              '''            GLES30.glUseProgram(displayProg.program);
+                      GLES30.glUniform2f(displayProg.uSize, surfW, surfH);''',
+              '''            GLES30.glUseProgram(displayProg.program);
+                      GLES30.glUniform2f(displayProg.uSize, surfW, surfH);
+                      if (displayProg.uOrigin >= 0) GLES30.glUniform2f(displayProg.uOrigin, 0f, 0f);''',
+          )
+          replace_exact(
+              r_path,
+              '''                if (postProg.uSize >= 0) GLES30.glUniform2f(postProg.uSize, surfW, surfH);
+                          if (uPostEnhance >= 0) GLES30.glUniform1f(uPostEnhance, preserve ? 0.65f : 0.45f);''',
+              '''                if (postProg.uSize >= 0) GLES30.glUniform2f(postProg.uSize, surfW, surfH);
+                          if (postProg.uOrigin >= 0) GLES30.glUniform2f(postProg.uOrigin, 0f, 0f);
+                          if (uPostEnhance >= 0) GLES30.glUniform1f(uPostEnhance, preserve ? 0.65f : 0.45f);''',
+          )
+          replace_exact(
+              r_path,
+              '''    public void releaseIfMatches(SurfaceTexture surfaceTexture) {''',
+              '''    public DrawResult drawZeroCopyFrame(float[] stMatrix, int srcW, int srcH,
+                                                  boolean restoreActive, float cropX, float cropY, float cropW, float cropH,
+                                                  Map<String, byte[]> tables, Set<String> wantIds, boolean preserve,
+                                                  Map<String, float[]> regions, String sessionKey, boolean enhance) {
+                  if (!initialized || oesTex == 0 || oesBlitProg == null || passthroughProg == null) {
+                      return null;
+                  }
+                  try {
+                      if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                          return null;
+                      }
+                      int bw = Math.max(2, srcW);
+                      int bh = Math.max(2, srcH);
+                      if (bw != sourceW || bh != sourceH) {
+                          GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                          GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                          GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, bw, bh, 0,
+                                  GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
+                          sourceW = bw;
+                          sourceH = bh;
+                      }
+
+                      // 1. GPU-to-GPU blit from OES decoder texture into sourceTex (zero CPU copy)
+                      GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+                      GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                              GLES30.GL_TEXTURE_2D, sourceTex, 0);
+                      GLES30.glViewport(0, 0, bw, bh);
+                      GLES30.glUseProgram(oesBlitProg.program);
+                      GLES30.glUniform2f(oesBlitProg.uSize, bw, bh);
+                      if (uOesTexMatrix >= 0) GLES30.glUniformMatrix4fv(uOesTexMatrix, 1, false, stMatrix, 0);
+                      GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                      GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex);
+                      GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+
+                      int[] dims = new int[2];
+                      EGL14.eglQuerySurface(eglDisplay, eglSurface, EGL14.EGL_WIDTH, dims, 0);
+                      EGL14.eglQuerySurface(eglDisplay, eglSurface, EGL14.EGL_HEIGHT, dims, 1);
+                      int surfW = Math.max(1, dims[0]);
+                      int surfH = Math.max(1, dims[1]);
+
+                      // 2. Always draw full background stream to real SurfaceView at native 60fps
+                      GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                      GLES30.glViewport(0, 0, surfW, surfH);
+                      GLES30.glUseProgram(passthroughProg.program);
+                      GLES30.glUniform2f(passthroughProg.uSize, surfW, surfH);
+                      GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                      GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+
+                      if (!restoreActive || tables == null || wantIds == null) {
+                          EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                          return null;
+                      }
+
+                      float ax = cropX * bw;
+                      float ay = cropY * bh;
+                      float aw = cropW * bw;
+                      float ah = cropH * bh;
+                      float effX = cropX;
+                      float effY = cropY;
+                      float effW = cropW;
+                      float effH = cropH;
+                      if (aw < 80f || ah < 45f) {
+                          EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                          return new DrawResult("marker", null, 0, 0);
+                      }
+
+                      boolean used169Fit = false;
+                      ProbeOutcome probe = probeMarker(ax, ay, aw, ah, tables, wantIds, sessionKey);
+                      if ("marker".equals(probe.issue)) {
+                          float ratio = (float) bw / bh;
+                          float target = 16f / 9f;
+                          if (Math.abs(ratio - target) > 0.04f) {
+                              float fx = 0f, fy = 0f, fw = 1f, fh = 1f;
+                              if (ratio > target) {
+                                  fw = target / ratio;
+                                  fx = (1f - fw) * 0.5f;
+                              } else {
+                                  fh = ratio / target;
+                                  fy = (1f - fh) * 0.5f;
+                              }
+                              float fax = (fx + cropX * fw) * bw;
+                              float fay = (fy + cropY * fh) * bh;
+                              float faw = (cropW * fw) * bw;
+                              float fah = (cropH * fh) * bh;
+                              ProbeOutcome alt = probeMarker(fax, fay, faw, fah, tables, wantIds, sessionKey);
+                              if (alt.issue == null || alt.detected) {
+                                  probe = alt;
+                                  ax = fax; ay = fay; aw = faw; ah = fah;
+                                  effX = fx + cropX * fw;
+                                  effY = fy + cropY * fh;
+                                  effW = cropW * fw;
+                                  effH = cropH * fh;
+                                  used169Fit = true;
+                              }
+                          }
+                      }
+
+                      int outW = Math.round(aw);
+                      int outH = Math.round(ah);
+                      if (probe.issue == null && probe.id != null && regions != null) {
+                          float[] known = regions.get(probe.id);
+                          if (known != null && known.length >= 4 && (
+                                  Math.abs(known[0] - cropX) > 0.000001f
+                                  || Math.abs(known[1] - cropY) > 0.000001f
+                                  || Math.abs(known[2] - cropW) > 0.000001f
+                                  || Math.abs(known[3] - cropH) > 0.000001f)) {
+                              GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                              EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                              return new DrawResult("region", probe.id, outW, outH, used169Fit);
+                          }
+                      }
+                      if (probe.issue != null) {
+                          GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                          EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                          return new DrawResult(probe.issue, null, outW, outH, used169Fit, probe.copies);
+                      }
+
+                      String id = probe.id;
+                      boolean fine = probe.fine;
+                      byte[] tableBytes = tables.get(id);
+                      if (tableBytes == null) {
+                          GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                          EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                          return new DrawResult("missing", id, outW, outH, used169Fit);
+                      }
+                      if (!id.equals(uploadedTableId)) {
+                          int mapW = fine ? 80 : 40;
+                          int mapH = fine ? 44 : 22;
+                          if (tableBytes.length == mapW * mapH * 4) {
+                              ByteBuffer mapBuf = ByteBuffer.allocateDirect(tableBytes.length);
+                              mapBuf.put(tableBytes);
+                              mapBuf.position(0);
+                              GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+                              GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inverseTex);
+                              GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, mapW, mapH, 0,
+                                      GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, mapBuf);
+                              uploadedTableId = id;
+                          }
+                      }
+
+                      int vx = Math.round(effX * surfW);
+                      int vw = Math.max(1, Math.round(effW * surfW));
+                      int vh = Math.max(1, Math.round(effH * surfH));
+                      int vy = surfH - Math.round((effY + effH) * surfH);
+
+                      boolean usePost = enhance && postProg != null && restoreTex != 0;
+                      if (usePost) {
+                          if (restoreW != vw || restoreH != vh) {
+                              GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                              GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, restoreTex);
+                              GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, vw, vh, 0,
+                                      GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
+                              restoreW = vw;
+                              restoreH = vh;
+                          }
+                          GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+                          GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                                  GLES30.GL_TEXTURE_2D, restoreTex, 0);
+                          GLES30.glViewport(0, 0, vw, vh);
+                      } else {
+                          GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                          GLES30.glViewport(vx, vy, vw, vh);
+                      }
+
+                      GLES30.glUseProgram(displayProg.program);
+                      GLES30.glUniform2f(displayProg.uSize, vw, vh);
+                      if (displayProg.uOrigin >= 0) {
+                          GLES30.glUniform2f(displayProg.uOrigin, usePost ? 0f : (float) vx, usePost ? 0f : (float) vy);
+                      }
+                      GLES30.glUniform4f(displayProg.uArea, ax, ay, aw, ah);
+                      if (displayProg.uSplit >= 0) GLES30.glUniform1f(displayProg.uSplit, 0f);
+                      if (displayProg.uInset >= 0) GLES30.glUniform1f(displayProg.uInset, activeInset);
+                      if (displayProg.uAdjust >= 0) {
+                          GLES30.glUniform3f(displayProg.uAdjust, 0f, preserve ? 0.72f : 1.0f, preserve ? 0.45f : 0.75f);
+                      }
+                      if (displayProg.uPreserve >= 0) GLES30.glUniform1f(displayProg.uPreserve, preserve ? 1f : 0f);
+                      GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                      GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+                      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inverseTex);
+                      GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+
+                      if (usePost) {
+                          GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                          GLES30.glViewport(vx, vy, vw, vh);
+                          GLES30.glUseProgram(postProg.program);
+                          if (postProg.uSize >= 0) GLES30.glUniform2f(postProg.uSize, vw, vh);
+                          if (postProg.uOrigin >= 0) GLES30.glUniform2f(postProg.uOrigin, (float) vx, (float) vy);
+                          if (uPostEnhance >= 0) GLES30.glUniform1f(uPostEnhance, preserve ? 0.65f : 0.45f);
+                          GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                          GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, restoreTex);
+                          GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+                      }
+
+                      EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                      return new DrawResult(null, id, outW, outH, used169Fit, probe.copies);
+                  } catch (Throwable t) {
+                      Log.w(TAG, "drawZeroCopyFrame error", t);
+                      return null;
+                  }
+              }
+
+              public void releaseIfMatches(SurfaceTexture surfaceTexture) {''',
+          )
+          replace_exact(
+              r_path,
+              '''        postProg = null;
+                  uPostEnhance = -1;
+                  restoreTex = 0;''',
+              '''        postProg = null;
+                  oesBlitProg = null;
+                  passthroughProg = null;
+                  uPostEnhance = -1;
+                  uOesTexMatrix = -1;
+                  oesTex = 0;
+                  restoreTex = 0;''',
+          )
+          replace_exact(
+              r_path,
+              '        info.uSize = GLES30.glGetUniformLocation(prog, "size");',
+              '        info.uSize = GLES30.glGetUniformLocation(prog, "size");\n        info.uOrigin = GLES30.glGetUniformLocation(prog, "origin");',
+          )
+
+          # 4. Create XingzhiZeroCopyBridge.java
+          bridge_java = r'''package io.github.ysl_ovo.douyuplus.hooks;
+
+          import android.app.Activity;
+          import android.content.Context;
+          import android.content.ContextWrapper;
+          import android.graphics.SurfaceTexture;
+          import android.os.Handler;
+          import android.os.HandlerThread;
+          import android.util.Log;
+          import android.view.Surface;
+          import android.view.SurfaceHolder;
+          import android.view.SurfaceView;
+
+          import java.lang.ref.WeakReference;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.WeakHashMap;
+          import java.util.concurrent.CountDownLatch;
+          import java.util.concurrent.TimeUnit;
+          import java.util.concurrent.atomic.AtomicBoolean;
+
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedHelpers;
+          import io.github.ysl_ovo.douyuplus.DouyuPlusConfig;
+
+          /**
+           * 零拷贝直连渲染桥接器：拦截目标房间主播放器 SurfaceHolder.getSurface()，
+           * 返回离屏 SurfaceTexture 代理 Surface，在专用 GL 线程上零 CPU 拷贝接收 60fps 解码帧并直接合成还原画面。
+           * 任一环节失败自动透明放行原 Surface，回退至 PixelCopy 稳定路径。
+           */
+          public final class XingzhiZeroCopyBridge {
+              private static final String TAG = "DouyuPlus_XingzhiZC";
+
+              public interface FrameProvider {
+                  boolean isRestoreActive();
+                  float getCropX();
+                  float getCropY();
+                  float getCropW();
+                  float getCropH();
+                  Map<String, byte[]> getTables();
+                  Set<String> getWantIds();
+                  boolean isPreserveDetail();
+                  Map<String, float[]> getRegions();
+                  String getSessionKey();
+                  void onZeroCopyDrawResult(XingzhiRenderer.DrawResult result);
+              }
+
+              private static final AtomicBoolean sInstalled = new AtomicBoolean(false);
+              private static final AtomicBoolean sHolderClassHooked = new AtomicBoolean(false);
+              private static final ThreadLocal<Boolean> sBypass = new ThreadLocal<Boolean>() {
+                  @Override
+                  protected Boolean initialValue() {
+                      return Boolean.FALSE;
+                  }
+              };
+              private static final WeakHashMap<SurfaceView, BridgeInstance> sBridges = new WeakHashMap<>();
+              private static final WeakHashMap<SurfaceView, Boolean> sRejected = new WeakHashMap<>();
+
+              private static volatile WeakReference<FrameProvider> sProviderRef;
+              private static volatile long sLastFrameAt = 0L;
+
+              private XingzhiZeroCopyBridge() {}
+
+              public static void setFrameProvider(FrameProvider provider) {
+                  sProviderRef = provider != null ? new WeakReference<>(provider) : null;
+              }
+
+              public static boolean isActive() {
+                  return sLastFrameAt > 0L && (System.currentTimeMillis() - sLastFrameAt) < 1500L;
+              }
+
+              public static void install() {
+                  if (!sInstalled.compareAndSet(false, true)) return;
+                  try {
+                      XposedHelpers.findAndHookMethod(SurfaceView.class, "getHolder", new XC_MethodHook() {
+                          @Override
+                          protected void afterHookedMethod(MethodHookParam param) {
+                              Object holder = param.getResult();
+                              if (holder != null && sHolderClassHooked.compareAndSet(false, true)) {
+                                  hookHolderClass(holder.getClass());
+                              }
+                          }
+                      });
+                      Log.i(TAG, "XingzhiZeroCopyBridge installed");
+                  } catch (Throwable t) {
+                      Log.w(TAG, "Failed to install XingzhiZeroCopyBridge", t);
+                  }
+              }
+
+              private static void hookHolderClass(Class<?> holderCls) {
+                  try {
+                      XposedHelpers.findAndHookMethod(holderCls, "getSurface", new XC_MethodHook() {
+                          @Override
+                          protected void afterHookedMethod(MethodHookParam param) {
+                              if (Boolean.TRUE.equals(sBypass.get())) return;
+                              if (!DouyuPlusConfig.isXingzhiEnabled() || !DouyuPlusConfig.isXingzhiZeroCopyEnabled()) return;
+                              if (!XingzhiHook.isInTargetRoomOrGlobal()) return;
+
+                              Surface realSurface = (Surface) param.getResult();
+                              if (realSurface == null || !realSurface.isValid()) return;
+
+                              SurfaceView sv = resolveSurfaceView(param.thisObject);
+                              if (sv == null || !isCandidateVideoSurfaceView(sv)) return;
+
+                              synchronized (sBridges) {
+                                  if (Boolean.TRUE.equals(sRejected.get(sv))) return;
+                                  BridgeInstance existing = sBridges.get(sv);
+                                  if (existing != null) {
+                                      if (existing.matchesRealSurface(realSurface) && existing.isProxyValid()) {
+                                          param.setResult(existing.proxySurface);
+                                          return;
+                                      }
+                                      existing.release();
+                                      sBridges.remove(sv);
+                                  }
+                              }
+
+                              BridgeInstance created = createBridge(sv, (SurfaceHolder) param.thisObject, realSurface);
+                              if (created != null && created.isProxyValid()) {
+                                  synchronized (sBridges) {
+                                      sBridges.put(sv, created);
+                                  }
+                                  param.setResult(created.proxySurface);
+                              } else {
+                                  synchronized (sBridges) {
+                                      sRejected.put(sv, Boolean.TRUE);
+                                  }
+                              }
+                          }
+                      });
+                      Log.i(TAG, "Hooked SurfaceHolder.getSurface on " + holderCls.getName());
+                  } catch (Throwable t) {
+                      Log.w(TAG, "Failed to hook SurfaceHolder.getSurface", t);
+                  }
+              }
+
+              private static SurfaceView resolveSurfaceView(Object holder) {
+                  try {
+                      Object outer = XposedHelpers.getObjectField(holder, "this$0");
+                      return (outer instanceof SurfaceView) ? (SurfaceView) outer : null;
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              private static boolean isCandidateVideoSurfaceView(SurfaceView sv) {
+                  String cls = sv.getClass().getName().toLowerCase();
+                  if (cls.contains("danmu") || cls.contains("svga") || cls.contains("pag") || cls.contains("gift")) {
+                      return false;
+                  }
+                  Activity act = unwrapActivity(sv.getContext());
+                  if (act == null) return false;
+                  String actName = act.getClass().getName();
+                  if (!actName.contains("RamboPlayerActivity") && !actName.contains("PlayerActivity")) {
+                      return false;
+                  }
+                  int w = sv.getWidth();
+                  return w == 0 || w >= 240;
+              }
+
+              private static Activity unwrapActivity(Context ctx) {
+                  Context cur = ctx;
+                  int depth = 0;
+                  while (cur instanceof ContextWrapper && depth++ < 8) {
+                      if (cur instanceof Activity) return (Activity) cur;
+                      cur = ((ContextWrapper) cur).getBaseContext();
+                  }
+                  return (cur instanceof Activity) ? (Activity) cur : null;
+              }
+
+              private static BridgeInstance createBridge(final SurfaceView sv, final SurfaceHolder holder, final Surface realSurface) {
+                  final BridgeInstance inst = new BridgeInstance(sv, realSurface);
+                  if (!inst.start()) {
+                      inst.release();
+                      return null;
+                  }
+                  try {
+                      sBypass.set(Boolean.TRUE);
+                      holder.addCallback(inst.holderCallback);
+                  } catch (Throwable ignored) {
+                  } finally {
+                      sBypass.set(Boolean.FALSE);
+                  }
+                  return inst;
+              }
+
+              private static final class BridgeInstance {
+                  private final WeakReference<SurfaceView> svRef;
+                  private final WeakReference<Surface> realSurfaceRef;
+                  private final HandlerThread glThread;
+                  private final Handler glHandler;
+                  private final XingzhiRenderer renderer = new XingzhiRenderer();
+                  private final float[] stMatrix = new float[16];
+                  private volatile SurfaceTexture inputSt;
+                  private volatile Surface proxySurface;
+                  private volatile boolean released = false;
+                  private volatile int curBufW = 1920;
+                  private volatile int curBufH = 1080;
+
+                  final SurfaceHolder.Callback holderCallback = new SurfaceHolder.Callback() {
+                      @Override
+                      public void surfaceCreated(SurfaceHolder holder) {}
+
+                      @Override
+                      public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
+
+                      @Override
+                      public void surfaceDestroyed(SurfaceHolder holder) {
+                          SurfaceView sv = svRef.get();
+                          if (sv != null) {
+                              synchronized (sBridges) {
+                                  if (sBridges.get(sv) == BridgeInstance.this) {
+                                      sBridges.remove(sv);
+                                  }
+                              }
+                          }
+                          release();
+                      }
+                  };
+
+                  BridgeInstance(SurfaceView sv, Surface realSurface) {
+                      this.svRef = new WeakReference<>(sv);
+                      this.realSurfaceRef = new WeakReference<>(realSurface);
+                      this.glThread = new HandlerThread("XingzhiZeroCopyGL");
+                      this.glThread.start();
+                      this.glHandler = new Handler(glThread.getLooper());
+                  }
+
+                  boolean matchesRealSurface(Surface s) {
+                      return s != null && s == realSurfaceRef.get();
+                  }
+
+                  boolean isProxyValid() {
+                      return !released && proxySurface != null && proxySurface.isValid();
+                  }
+
+                  boolean start() {
+                      final CountDownLatch latch = new CountDownLatch(1);
+                      final AtomicBoolean ok = new AtomicBoolean(false);
+                      glHandler.post(() -> {
+                          try {
+                              Surface rs = realSurfaceRef.get();
+                              if (rs == null || !rs.isValid()) return;
+                              if (!renderer.initForSurface(rs)) return;
+                              int oesId = renderer.getOesTexId();
+                              if (oesId == 0) return;
+
+                              boolean use2k = DouyuPlusConfig.isXingzhiCapture2kEnabled();
+                              curBufW = use2k ? 2560 : 1920;
+                              curBufH = use2k ? 1440 : 1080;
+
+                              SurfaceTexture st = new SurfaceTexture(oesId);
+                              st.setDefaultBufferSize(curBufW, curBufH);
+                              st.setOnFrameAvailableListener(surfaceTexture -> onFrame(), glHandler);
+                              inputSt = st;
+                              proxySurface = new Surface(st);
+                              ok.set(true);
+                              Log.i(TAG, "Zero-copy bridge started (" + curBufW + "x" + curBufH + ")");
+                          } catch (Throwable t) {
+                              Log.w(TAG, "Zero-copy bridge start failed", t);
+                          } finally {
+                              latch.countDown();
+                          }
+                      });
+                      try {
+                          latch.await(600, TimeUnit.MILLISECONDS);
+                      } catch (InterruptedException ignored) {}
+                      return ok.get();
+                  }
+
+                  private void onFrame() {
+                      if (released || inputSt == null) return;
+                      try {
+                          boolean want2k = DouyuPlusConfig.isXingzhiCapture2kEnabled();
+                          int wantW = want2k ? 2560 : 1920;
+                          int wantH = want2k ? 1440 : 1080;
+                          if (wantW != curBufW || wantH != curBufH) {
+                              curBufW = wantW;
+                              curBufH = wantH;
+                              inputSt.setDefaultBufferSize(curBufW, curBufH);
+                          }
+
+                          inputSt.updateTexImage();
+                          inputSt.getTransformMatrix(stMatrix);
+                          sLastFrameAt = System.currentTimeMillis();
+
+                          FrameProvider provider = sProviderRef != null ? sProviderRef.get() : null;
+                          boolean restoreActive = provider != null && provider.isRestoreActive();
+                          XingzhiRenderer.DrawResult res = renderer.drawZeroCopyFrame(
+                                  stMatrix,
+                                  curBufW,
+                                  curBufH,
+                                  restoreActive,
+                                  restoreActive ? provider.getCropX() : 0f,
+                                  restoreActive ? provider.getCropY() : 0f,
+                                  restoreActive ? provider.getCropW() : 0f,
+                                  restoreActive ? provider.getCropH() : 0f,
+                                  restoreActive ? provider.getTables() : null,
+                                  restoreActive ? provider.getWantIds() : null,
+                                  restoreActive && provider.isPreserveDetail(),
+                                  restoreActive ? provider.getRegions() : null,
+                                  restoreActive ? provider.getSessionKey() : null,
+                                  DouyuPlusConfig.isXingzhiEnhanceEnabled()
+                          );
+                          if (restoreActive && res != null) {
+                              provider.onZeroCopyDrawResult(res);
+                          }
+                      } catch (Throwable t) {
+                          Log.w(TAG, "Zero-copy onFrame error", t);
+                      }
+                  }
+
+                  void release() {
+                      if (released) return;
+                      released = true;
+                      glHandler.post(() -> {
+                          try {
+                              if (inputSt != null) {
+                                  inputSt.setOnFrameAvailableListener(null);
+                              }
+                              if (proxySurface != null) {
+                                  proxySurface.release();
+                                  proxySurface = null;
+                              }
+                              if (inputSt != null) {
+                                  inputSt.release();
+                                  inputSt = null;
+                              }
+                              renderer.release();
+                          } catch (Throwable ignored) {
+                          } finally {
+                              glThread.quitSafely();
+                          }
+                      });
+                  }
+              }
+          }
+          '''
+          with open(os.path.join(hooks_dir, "XingzhiZeroCopyBridge.java"), "w", encoding="utf-8") as f:
+              f.write(bridge_java)
+
+          # 5. XingzhiHook.java: install bridge, expose isInTargetRoomOrGlobal, wire Session as FrameProvider & bypass PixelCopy when active
+          h_path = os.path.join(hooks_dir, "XingzhiHook.java")
+          replace_exact(
+              h_path,
+              '''    public static boolean isInXingzhiRoom() {
+                  return sInTargetRoom && DouyuPlusConfig.isXingzhiEnabled();
+              }
+
+              public static void hook(final XC_LoadPackage.LoadPackageParam lpparam) {
+                  sClassLoader = lpparam.classLoader;''',
+              '''    public static boolean isInXingzhiRoom() {
+                  return sInTargetRoom && DouyuPlusConfig.isXingzhiEnabled();
+              }
+
+              public static boolean isInTargetRoomOrGlobal() {
+                  if (sInTargetRoom) return true;
+                  return TARGET_RID.equals(resolveGlobalRoomId(null));
+              }
+
+              public static void hook(final XC_LoadPackage.LoadPackageParam lpparam) {
+                  sClassLoader = lpparam.classLoader;
+                  XingzhiZeroCopyBridge.install();''',
+          )
+          replace_exact(
+              h_path,
+              '    private static final class Session {',
+              '    private static final class Session implements XingzhiZeroCopyBridge.FrameProvider {',
+          )
+          replace_exact(
+              h_path,
+              """        void attachPanel() {
+                      Activity act = actRef.get();
+                      if (act == null || detached) return;""",
+              """        @Override
+                  public boolean isRestoreActive() {
+                      return !detached && !paused && hasCrop && System.currentTimeMillis() < goodUntil;
+                  }
+                  @Override public float getCropX() { return cropX; }
+                  @Override public float getCropY() { return cropY; }
+                  @Override public float getCropW() { return cropW; }
+                  @Override public float getCropH() { return cropH; }
+                  @Override public Map<String, byte[]> getTables() { return tables; }
+                  @Override public Set<String> getWantIds() { return wantIds; }
+                  @Override public boolean isPreserveDetail() { return preserveDetail; }
+                  @Override public Map<String, float[]> getRegions() { return regions; }
+                  @Override public String getSessionKey() { return sessionKey; }
+                  @Override
+                  public void onZeroCopyDrawResult(XingzhiRenderer.DrawResult info) {
+                      handleDrawResult(info, true);
+                  }
+
+                  void attachPanel() {
+                      Activity act = actRef.get();
+                      if (act == null || detached) return;
+                      XingzhiZeroCopyBridge.setFrameProvider(this);""",
+          )
+          replace_exact(
+              h_path,
+              """        void detach() {
+                      detached = true;
+                      if (sSession == this) sInTargetRoom = false;""",
+              """        void detach() {
+                      detached = true;
+                      if (sSession == this) sInTargetRoom = false;
+                      XingzhiZeroCopyBridge.setFrameProvider(null);""",
+          )
+          replace_exact(
+              h_path,
+              """        private void captureAndDraw() {
+                      if (frameInFlight || trackedVideoView == null || detached) return;""",
+              """        private void captureAndDraw() {
+                      if (XingzhiZeroCopyBridge.isActive()) {
+                          if (overlayView != null && overlayView.getAlpha() > 0f) {
+                              sMain.post(() -> {
+                                  if (overlayView != null) overlayView.setAlpha(0f);
+                              });
+                          }
+                          return;
+                      }
+                      if (frameInFlight || trackedVideoView == null || detached) return;""",
+          )
+          replace_exact(
+              h_path,
+              """        private void renderCaptured(Bitmap bmp) {
+                      try {
+                          if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
+                          final String sk = sessionKey;
+                          XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail, regions, sk, DouyuPlusConfig.isXingzhiEnhanceEnabled());
+                          long now = System.currentTimeMillis();""",
+              """        private void renderCaptured(Bitmap bmp) {
+                      try {
+                          if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
+                          final String sk = sessionKey;
+                          XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail, regions, sk, DouyuPlusConfig.isXingzhiEnhanceEnabled());
+                          handleDrawResult(info, false);
+                      } finally {
+                          frameInFlight = false;
+                      }
+                  }
+
+                  private void handleDrawResult(XingzhiRenderer.DrawResult info, boolean zeroCopy) {
+                      if (info == null || detached || paused || !hasCrop) return;
+                      final String sk = sessionKey;
+                      long now = System.currentTimeMillis();""",
+          )
+          replace_exact(
+              h_path,
+              """                    sMain.post(() -> {
+                                  if (detached || overlayView == null) return;
+                                  if (overlayView.getAlpha() < 1f) {
+                                      overlayView.setAlpha(1f);
+                                      positionOverlay();
+                                  }
+                                  if (coverView != null) uncover();
+                                  if (!active) {
+                                      active = true;
+                                      setCollapsed(true);
+                                  }
+                                  updatePanelAppearance();
+                                  setTitle(!TextUtils.isEmpty(sessionKey) ? "本地还原" : "已还原");""",
+              """                    sMain.post(() -> {
+                                  if (detached || (!zeroCopy && overlayView == null)) return;
+                                  if (overlayView != null) {
+                                      if (zeroCopy) {
+                                          if (overlayView.getAlpha() > 0f) overlayView.setAlpha(0f);
+                                      } else if (overlayView.getAlpha() < 1f) {
+                                          overlayView.setAlpha(1f);
+                                          positionOverlay();
+                                      }
+                                  }
+                                  if (coverView != null) uncover();
+                                  if (!active) {
+                                      active = true;
+                                      setCollapsed(true);
+                                  }
+                                  updatePanelAppearance();
+                                  String baseTitle = !TextUtils.isEmpty(sessionKey) ? "本地还原" : "已还原";
+                                  setTitle(zeroCopy ? (baseTitle + "·直连") : baseTitle);""",
+          )
+          replace_exact(
+              h_path,
+              """                }
+                      } finally {
+                          frameInFlight = false;
+                      }
+                  }
+
+                  private View findBestVideoView(View root) {""",
+              """                }
+                  }
+
+                  private View findBestVideoView(View root) {""",
+          )
+
+          print("ZEROCOPY_PATCH_OK")
+          PYEOF
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -f .github/workflows/batch_patch_douyuplus.yml || true
+          git add -A
+          git commit -m "feat(xingzhi): add zero-copy SurfaceTexture direct decoder rendering with PixelCopy fallback"
+          git push origin main
