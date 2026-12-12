@@ -55,8 +55,12 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedHelpers;
@@ -78,6 +82,7 @@ public class XingzhiHook {
 
     private static final Handler sMain = new Handler(Looper.getMainLooper());
     private static final ExecutorService sNetPool = Executors.newSingleThreadExecutor();
+    private static final ExecutorService sGatePool = Executors.newCachedThreadPool();
     private static volatile ClassLoader sClassLoader;
 
     private static Session sSession;
@@ -247,7 +252,9 @@ public class XingzhiHook {
         private Button startBtn;
         private Button copyBtn;
         private Button lockBtn;
+        private Button sharpnessBtn;
         private TextView stateTv;
+        private volatile boolean preserveDetail = true;
 
         private TextureView overlayView;
         private View trackedVideoView;
@@ -278,13 +285,28 @@ public class XingzhiHook {
         private volatile boolean use169Fit = true;
         private volatile int markerMissStreak = 0;
         private volatile int lastFitW = 0, lastFitH = 0;
+        private volatile float[] headCrop = null;
+        private volatile String currentId = "";
+        private volatile boolean verified = false;
+        private volatile long waitingSince = 0L;
+        private volatile int failures = 0;
+        private volatile int attempts = 0;
+        private volatile long retryAt = 0L;
+        private volatile int fastRetry = 0;
 
         private final Set<String> wantIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
+        private final Map<String, float[]> regions = new ConcurrentHashMap<>();
+        private final Map<String, List<String>> following = new ConcurrentHashMap<>();
         private final Map<String, byte[]> tables = Collections.synchronizedMap(
-                new LinkedHashMap<String, byte[]>(16, 0.75f, false) {
+                new LinkedHashMap<String, byte[]>(20, 0.75f, false) {
                     @Override
                     protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
-                        return size() > 9;
+                        if (size() > 12) {
+                            regions.remove(eldest.getKey());
+                            following.remove(eldest.getKey());
+                            return true;
+                        }
+                        return false;
                     }
                 });
 
@@ -293,7 +315,7 @@ public class XingzhiHook {
             public void run() {
                 if (detached) return;
                 if (goodUntil > 0 && System.currentTimeMillis() >= goodUntil) {
-                    clearOverlay();
+                    pauseRestore("验证连接暂时中断，正在自动恢复。");
                 }
                 updatePanelAppearance();
                 if (!paused) {
@@ -488,6 +510,13 @@ public class XingzhiHook {
             lockBtn.setOnClickListener(v -> reset("本页已停止还原。"));
             bodyLayout.addView(lockBtn, btnLp(act));
 
+            sharpnessBtn = makeBtn(act, "画质：清晰优先", "#F2F7F5", Color.parseColor("#154737"));
+            sharpnessBtn.setOnClickListener(v -> {
+                preserveDetail = !preserveDetail;
+                sharpnessBtn.setText(preserveDetail ? "画质：清晰优先" : "画质：接缝柔和");
+            });
+            bodyLayout.addView(sharpnessBtn, btnLp(act));
+
             stateTv = new TextView(act);
             stateTv.setText("仅对 11921577 直播间生效。");
             stateTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -496,6 +525,15 @@ public class XingzhiHook {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             slp.topMargin = dp(act, 6);
             bodyLayout.addView(stateTv, slp);
+
+            TextView verTv = new TextView(act);
+            verTv.setText("星织 2.0.5");
+            verTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            verTv.setTextColor(Color.parseColor("#637871"));
+            LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            vlp.topMargin = dp(act, 4);
+            bodyLayout.addView(verTv, vlp);
 
             card.addView(bodyLayout, blp);
             return card;
@@ -658,6 +696,23 @@ public class XingzhiHook {
             });
         }
 
+        private void setRegion(float[] r) {
+            if (r == null || r.length < 4) return;
+            if (hasCrop && cropX == r[0] && cropY == r[1] && cropW == r[2] && cropH == r[3]) return;
+            cropX = r[0];
+            cropY = r[1];
+            cropW = r[2];
+            cropH = r[3];
+            hasCrop = true;
+            sMain.post(this::positionOverlay);
+        }
+
+        private void pauseRestore(String message) {
+            clearOverlay();
+            setTitle("自动重连中");
+            say(message, false);
+        }
+
         private void maybePoll() {
             if (polling || auth == null || detached) return;
             List<String> missingIds = new ArrayList<>();
@@ -667,10 +722,16 @@ public class XingzhiHook {
                     if (missingIds.size() >= 2) break;
                 }
             }
-            if (System.currentTimeMillis() < nextPollAt && missingIds.isEmpty()) return;
+            final boolean need = !missingIds.isEmpty();
+            final long reqStart = System.currentTimeMillis();
+            if (reqStart < retryAt || (reqStart < nextPollAt && !need)) return;
+            if (!need && !TextUtils.isEmpty(currentId)) {
+                missingIds.add(currentId);
+            }
 
             final AuthState curAuth = auth;
             final int n = rev;
+            final boolean checkProof = verified || (++attempts % 3 == 0);
             polling = true;
 
             sNetPool.execute(() -> {
@@ -685,27 +746,30 @@ public class XingzhiHook {
                     for (String id : missingIds) idsArr.put(id);
                     req.put("ids", idsArr);
 
-                    JSONObject answer = requestGateway("watch", req.toString());
+                    JSONObject answer = requestGateway("watch", req.toString(), missingIds, !missingIds.isEmpty(), checkProof);
                     if (n != rev || auth == null || detached) return;
 
-                    nextPollAt = System.currentTimeMillis() + 1300;
+                    long at = System.currentTimeMillis();
+                    nextPollAt = at + 1250L;
                     String state = answer.optString("state", "network");
                     if ("pending".equals(state)) {
-                        if (goodUntil > 0) {
+                        if (verified) {
                             sMain.post(() -> reset("该账号的指令已更新，请重新验证。"));
                         }
                         return;
                     }
-                    if ("network".equals(state)) {
-                        if (System.currentTimeMillis() >= goodUntil) {
-                            final String msg = diagnose(answer.optString("code", "NET"));
-                            sMain.post(() -> {
-                                clearOverlay();
-                                setCollapsed(false);
-                                active = false;
-                                setTitle("正在重试");
-                                say(msg, false);
-                            });
+                    if ("network".equals(state) || "offline".equals(state)) {
+                        if (waitingSince == 0L) waitingSince = at;
+                        retryAt = nextPollAt = at + Math.min(2400L, 500L * (++failures));
+                        if ("offline".equals(state) && at - waitingSince >= 30000L) {
+                            sMain.post(() -> reset("本次直播已结束，请重新验证。"));
+                            return;
+                        }
+                        if ("offline".equals(state) || at >= goodUntil) {
+                            final String msg = "offline".equals(state)
+                                    ? "主播信号暂时中断，正在等待本场恢复。"
+                                    : diagnose(answer.optString("code", "NET"));
+                            sMain.post(() -> pauseRestore(msg));
                         }
                         return;
                     }
@@ -717,16 +781,24 @@ public class XingzhiHook {
                         return;
                     }
 
-                    long expiresIn = Math.min(answer.optLong("expiresIn", 5000), 10000L);
-                    goodUntil = System.currentTimeMillis() + expiresIn;
-                    nextPollAt = System.currentTimeMillis() + 4000;
+                    waitingSince = 0L;
+                    failures = 0;
+                    retryAt = 0L;
+                    verified = true;
+                    long expiresIn = Math.min(answer.optLong("expiresIn", 5000L), 10000L);
+                    goodUntil = reqStart + expiresIn;
+                    if (at >= goodUntil) {
+                        sMain.post(() -> reset("指令已过期，请重新生成。"));
+                        return;
+                    }
 
                     JSONArray rect = answer.getJSONArray("rect");
-                    cropX = (float) rect.getDouble(0);
-                    cropY = (float) rect.getDouble(1);
-                    cropW = (float) rect.getDouble(2);
-                    cropH = (float) rect.getDouble(3);
-                    hasCrop = true;
+                    headCrop = new float[]{
+                            (float) rect.getDouble(0),
+                            (float) rect.getDouble(1),
+                            (float) rect.getDouble(2),
+                            (float) rect.getDouble(3)
+                    };
 
                     JSONArray frames = answer.getJSONArray("frames");
                     for (int i = 0; i < frames.length(); i++) {
@@ -738,6 +810,41 @@ public class XingzhiHook {
                             tables.put(fid, bytes);
                         }
                     }
+
+                    List<String> frameIds = new ArrayList<>(frames.length());
+                    for (int i = 0; i < frames.length(); i++) {
+                        JSONObject f = frames.getJSONObject(i);
+                        String fid = f.getString("id");
+                        frameIds.add(fid);
+                        JSONArray fRect = f.optJSONArray("rect");
+                        if (fRect != null && fRect.length() == 4) {
+                            regions.put(fid, new float[]{
+                                    (float) fRect.getDouble(0),
+                                    (float) fRect.getDouble(1),
+                                    (float) fRect.getDouble(2),
+                                    (float) fRect.getDouble(3)
+                            });
+                        }
+                    }
+                    for (int i = 0; i < frameIds.size(); i++) {
+                        List<String> nextList = new ArrayList<>();
+                        for (int j = i + 1; j < frameIds.size(); j++) nextList.add(frameIds.get(j));
+                        following.put(frameIds.get(i), nextList);
+                    }
+                    float[] targetRegion = !TextUtils.isEmpty(currentId) ? regions.get(currentId) : null;
+                    setRegion(targetRegion != null ? targetRegion : headCrop);
+                    boolean gotWanted = false;
+                    for (String id : missingIds) {
+                        if (tables.containsKey(id)) { gotWanted = true; break; }
+                    }
+                    if (need && !gotWanted) {
+                        retryAt = at + Math.min(1400L, 350L * (++fastRetry));
+                    } else {
+                        fastRetry = 0;
+                    }
+                    List<String> aheadList = !TextUtils.isEmpty(currentId) ? following.get(currentId) : null;
+                    int ahead = aheadList != null ? aheadList.size() : 0;
+                    nextPollAt = at + (ahead >= 2 ? 2600L : ahead == 1 ? 1450L : 1100L);
 
                     sMain.post(() -> {
                         if (n != rev || detached) return;
@@ -910,10 +1017,21 @@ public class XingzhiHook {
                 if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
                 wantIds.clear();
                 float[] ec = effectiveCrop(bmp.getWidth(), bmp.getHeight());
-                XingzhiRenderer.DrawResult info = renderer.draw(bmp, ec[0], ec[1], ec[2], ec[3], tables, wantIds);
+                XingzhiRenderer.DrawResult info = renderer.draw(bmp, ec[0], ec[1], ec[2], ec[3], tables, wantIds, preserveDetail);
+                long now = System.currentTimeMillis();
                 if (info.issue == null) {
+                    wantIds.clear();
                     markerMissStreak = 0;
-                    lastOkAt = System.currentTimeMillis();
+                    lastOkAt = now;
+                    if (info.id != null && !info.id.equals(currentId)) {
+                        currentId = info.id;
+                        float[] r = regions.get(currentId);
+                        if (r != null) setRegion(r);
+                        List<String> fList = following.get(currentId);
+                        if (fList == null || fList.isEmpty()) {
+                            nextPollAt = Math.min(nextPollAt, now + 300L);
+                        }
+                    }
                     sMain.post(() -> {
                         if (detached || overlayView == null) return;
                         if (overlayView.getAlpha() < 1f) {
@@ -928,11 +1046,10 @@ public class XingzhiHook {
                         setTitle("已还原");
                         say("只还原视频区域 · " + info.width + " × " + info.height, true);
                     });
-                } else if ("missing".equals(info.issue) && System.currentTimeMillis() - lastOkAt < 1200) {
-                    setTitle("同步中");
-                    sMain.post(this::maybePoll);
                 } else {
                     if ("marker".equals(info.issue)) {
+                        currentId = "";
+                        if (headCrop != null) setRegion(headCrop);
                         float ratio = (float) bmp.getWidth() / Math.max(1, bmp.getHeight());
                         if (Math.abs(ratio - (16f / 9f)) > 0.03f && ++markerMissStreak >= 4) {
                             markerMissStreak = 0;
@@ -940,14 +1057,20 @@ public class XingzhiHook {
                             sMain.post(this::positionOverlay);
                         }
                     }
+                    if ("missing".equals(info.issue) && now >= retryAt && !polling) {
+                        sMain.post(this::maybePoll);
+                    }
+                    if (lastOkAt > 0 && now - lastOkAt < 1100L) {
+                        setTitle("同步中");
+                        return;
+                    }
                     sMain.post(() -> {
                         if (detached) return;
                         if (overlayView != null) overlayView.setAlpha(0f);
                         setTitle("已验证");
                         say("marker".equals(info.issue)
-                                ? "未读到同步条，请选原画清晰度。"
+                                ? "未读到同步条，请选高清或原画并保留完整视频。"
                                 : "正在同步视频…", false);
-                        if ("missing".equals(info.issue)) maybePoll();
                     });
                 }
             } finally {
@@ -985,9 +1108,13 @@ public class XingzhiHook {
         private void clearOverlay() {
             if (overlayView != null) overlayView.setAlpha(0f);
             tables.clear();
+            regions.clear();
+            following.clear();
             wantIds.clear();
             goodUntil = 0;
             hasCrop = false;
+            headCrop = null;
+            currentId = "";
             lastOkAt = 0;
         }
 
@@ -1014,6 +1141,12 @@ public class XingzhiHook {
             nextPollAt = 0;
             active = false;
             polling = false;
+            verified = false;
+            waitingSince = 0L;
+            failures = 0;
+            attempts = 0;
+            retryAt = 0L;
+            fastRetry = 0;
             clearOverlay();
             if (copyBtn != null) copyBtn.setVisibility(View.GONE);
             if (lockBtn != null) lockBtn.setVisibility(View.GONE);
@@ -1052,19 +1185,120 @@ public class XingzhiHook {
     }
 
     private static JSONObject requestGateway(String type, String body) {
-        JSONObject primary = postJson(type, ENDPOINTS[0] + type, body, 3500);
-        String ps = primary.optString("state", "network");
-        if (!"network".equals(ps) && !"offline".equals(ps) && !"ended".equals(ps)) {
-            return primary;
+        return requestGateway(type, body, Collections.emptyList(), false, false);
+    }
+
+    private static boolean isUsefulAnswer(String type, JSONObject r, List<String> ids, boolean need, boolean checkProof) {
+        if (r == null) return false;
+        String st = r.optString("state", "network");
+        if ("status".equals(type)) return "online".equals(st);
+        if ("ok".equals(st)) {
+            if (!need) return true;
+            JSONArray frames = r.optJSONArray("frames");
+            if (frames != null) {
+                for (int i = 0; i < frames.length(); i++) {
+                    JSONObject f = frames.optJSONObject(i);
+                    if (f != null && ids.contains(f.optString("id", ""))) return true;
+                }
+            }
+            return false;
         }
-        JSONObject backup = postJson(type, ENDPOINTS[1] + type, body, 4500);
-        if (!"network".equals(backup.optString("state", "network"))) {
-            return backup;
-        }
-        if ("network".equals(ps)) {
-            return failed(primary.optString("code", "NET") + "/" + backup.optString("code", "NET"));
-        }
-        return primary;
+        return "pending".equals(st) && !checkProof;
+    }
+
+    private static JSONObject requestGateway(final String type, final String body,
+                                             final List<String> ids, final boolean need, final boolean checkProof) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JSONObject> finalRes = new AtomicReference<>();
+        final AtomicReference<JSONObject> primaryRef = new AtomicReference<>();
+        final AtomicReference<JSONObject> backupRef = new AtomicReference<>();
+        final AtomicBoolean backupStarted = new AtomicBoolean(false);
+        final Object lock = new Object();
+
+        final Runnable startBackup = () -> {
+            if (!backupStarted.compareAndSet(false, true) || finalRes.get() != null) return;
+            sGatePool.execute(() -> {
+                JSONObject r = postJson(type, ENDPOINTS[1] + type, body, 2800);
+                synchronized (lock) {
+                    if (finalRes.get() != null) return;
+                    backupRef.set(r);
+                    String st = r.optString("state", "network");
+                    if ("watch".equals(type) && ("pending".equals(st) || "expired".equals(st) || "ended".equals(st) || "offline".equals(st))) {
+                        finalRes.set(r);
+                        latch.countDown();
+                        return;
+                    }
+                    if (isUsefulAnswer(type, r, ids, need, checkProof)) {
+                        finalRes.set(r);
+                        latch.countDown();
+                        return;
+                    }
+                    JSONObject p = primaryRef.get();
+                    if (p != null) {
+                        String pst = p.optString("state", "network");
+                        if (!"network".equals(st)) {
+                            finalRes.set(r);
+                        } else if (checkProof && ("pending".equals(pst) || "expired".equals(pst))) {
+                            JSONObject off = new JSONObject();
+                            try { off.put("state", "offline"); } catch (Throwable ignored) {}
+                            finalRes.set(off);
+                        } else {
+                            finalRes.set("network".equals(pst)
+                                    ? failed(p.optString("code", "NET") + "/" + r.optString("code", "NET"))
+                                    : p);
+                        }
+                        latch.countDown();
+                    }
+                }
+            });
+        };
+
+        sGatePool.execute(() -> {
+            JSONObject r = postJson(type, ENDPOINTS[0] + type, body, 2800);
+            synchronized (lock) {
+                if (finalRes.get() != null) return;
+                primaryRef.set(r);
+                if (isUsefulAnswer(type, r, ids, need, checkProof)) {
+                    finalRes.set(r);
+                    latch.countDown();
+                    return;
+                }
+                JSONObject b = backupRef.get();
+                if (b != null) {
+                    String bst = b.optString("state", "network");
+                    String pst = r.optString("state", "network");
+                    if (!"network".equals(bst)) {
+                        finalRes.set(b);
+                    } else if (checkProof && ("pending".equals(pst) || "expired".equals(pst))) {
+                        JSONObject off = new JSONObject();
+                        try { off.put("state", "offline"); } catch (Throwable ignored) {}
+                        finalRes.set(off);
+                    } else {
+                        finalRes.set("network".equals(pst)
+                                ? failed(r.optString("code", "NET") + "/" + b.optString("code", "NET"))
+                                : r);
+                    }
+                    latch.countDown();
+                    return;
+                }
+            }
+            startBackup.run();
+        });
+
+        try {
+            if (!latch.await(650, TimeUnit.MILLISECONDS)) {
+                startBackup.run();
+                latch.await(3250, TimeUnit.MILLISECONDS);
+            }
+        } catch (InterruptedException ignored) {}
+
+        JSONObject out = finalRes.get();
+        if (out != null) return out;
+        JSONObject b = backupRef.get();
+        if (b != null && !"network".equals(b.optString("state", "network"))) return b;
+        JSONObject p = primaryRef.get();
+        if (p != null && !"network".equals(p.optString("state", "network"))) return p;
+        return failed("TIME");
     }
 
     private static JSONObject postJson(String type, String urlStr, String data, int timeoutMs) {

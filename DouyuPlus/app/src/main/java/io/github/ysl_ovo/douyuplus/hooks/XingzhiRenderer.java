@@ -21,7 +21,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * OpenGL ES 3.0 实时画面还原渲染器（1:1 移植自星织 2.0.2 WebGL 2 Shader）。
+ * OpenGL ES 3.0 实时画面还原渲染器（1:1 移植自星织 2.0.5 WebGL 2 Shader）。
  */
 public class XingzhiRenderer {
     private static final String TAG = "DouyuPlus_XingzhiGL";
@@ -41,7 +41,7 @@ public class XingzhiRenderer {
             + "uniform sampler2D frame, layoutMap;\n"
             + "uniform vec2 size;\n"
             + "uniform vec4 area;\n"
-            + "uniform float split, inset;\n"
+            + "uniform float split, inset, preserve;\n"
             + "out vec4 pixel;\n"
             + "ivec4 cell(vec2 p){ return ivec4(texelFetch(layoutMap,ivec2(p),0)*255.+0.5); }\n"
             + "vec3 permute(vec3 c,int k){\n"
@@ -69,7 +69,21 @@ public class XingzhiRenderer {
             + "}\n";
 
     private static final String DISPLAY_PASS =
-            "void main(){\n"
+            "vec3 restoreTile(vec2 block,vec2 q,vec2 tile,float guard){\n"
+            + "  ivec4 m=cell(block);\n"
+            + "  if((m.b&4)!=0) q.y=1.-q.y;\n"
+            + "  if((m.b&2)!=0) q.x=1.-q.x;\n"
+            + "  if((m.b&1)!=0) q=q.yx;\n"
+            + "  vec2 base=area.xy+vec2(0.,area.w/45.)+vec2(m.xy)*tile;\n"
+            + "  vec3 c=sampleFrame(base+clamp(q*tile,vec2(guard),tile-guard));\n"
+            + "  int k=m.a%6;\n"
+            + "  int inv=m.a+(k==1?1:(k==2?-1:0));\n"
+            + "  return permute(c,inv);\n"
+            + "}\n"
+            + "float contrast(vec3 a,vec3 b){\n"
+            + "  return abs(dot(a-b,vec3(0.2126,0.7152,0.0722)));\n"
+            + "}\n"
+            + "void main(){\n"
             + "  vec2 uv=gl_FragCoord.xy/size;\n"
             + "  uv.y=1.-uv.y;\n"
             + "  if(uv.x<split){\n"
@@ -78,24 +92,35 @@ public class XingzhiRenderer {
             + "  }\n"
             + "  vec2 grid=vec2(textureSize(layoutMap,0));\n"
             + "  vec2 p=uv*grid;\n"
-            + "  ivec4 m=cell(floor(p));\n"
+            + "  vec2 block=floor(p);\n"
             + "  vec2 q=fract(p);\n"
-            + "  if((m.b&4)!=0) q.y=1.-q.y;\n"
-            + "  if((m.b&2)!=0) q.x=1.-q.x;\n"
-            + "  if((m.b&1)!=0) q=q.yx;\n"
             + "  vec2 tile=area.zw*vec2(1.,44./45.)/grid;\n"
-            + "  vec2 base=area.xy+vec2(0.,area.w/45.)+vec2(m.xy)*tile;\n"
-            + "  vec2 guard=min(vec2(inset),tile*0.25);\n"
-            + "  vec2 lo=base+guard;\n"
-            + "  vec2 hi=base+tile-guard;\n"
-            + "  vec2 sp=clamp(base+q*tile,lo,hi)-0.5;\n"
-            + "  vec2 sf=fract(sp);\n"
-            + "  vec2 i0=clamp(floor(sp),lo,hi);\n"
-            + "  vec2 i1=clamp(i0+1.0,lo,hi);\n"
-            + "  vec3 c=mix(mix(sampleFrame(vec2(i0.x,i0.y)),sampleFrame(vec2(i1.x,i0.y)),sf.x),mix(sampleFrame(vec2(i0.x,i1.y)),sampleFrame(vec2(i1.x,i1.y)),sf.x),sf.y);\n"
-            + "  int k=m.a%6;\n"
-            + "  int inv=m.a+(k==1?1:(k==2?-1:0));\n"
-            + "  pixel=vec4(permute(c,inv),1.);\n"
+            + "  float g=min(inset,0.24*min(tile.x,tile.y));\n"
+            + "  vec3 c=restoreTile(block,q,tile,g);\n"
+            + "  vec2 d=min(q,1.-q)*tile;\n"
+            + "  if(g>0. && min(d.x,d.y)<g){\n"
+            + "    vec2 adj=clamp(block+sign(q-0.5),vec2(0.),grid-1.);\n"
+            + "    vec2 blend=0.5*max(vec2(0.),1.-d/g)*abs(adj-block);\n"
+            + "    vec3 inside=c;\n"
+            + "    float delta=0.;\n"
+            + "    if(blend.x>0.){\n"
+            + "      vec3 right=restoreTile(vec2(adj.x,block.y),vec2(1.-q.x,q.y),tile,g);\n"
+            + "      delta=contrast(inside,right);\n"
+            + "      c=mix(c,right,blend.x);\n"
+            + "    }\n"
+            + "    if(blend.y>0.){\n"
+            + "      vec3 row=restoreTile(vec2(block.x,adj.y),vec2(q.x,1.-q.y),tile,g);\n"
+            + "      delta=max(delta,contrast(inside,row));\n"
+            + "      if(blend.x>0.) row=mix(row,restoreTile(adj,1.-q,tile,g),blend.x);\n"
+            + "      c=mix(c,row,blend.y);\n"
+            + "    }\n"
+            + "    if(preserve>0.){\n"
+            + "      vec3 nearEdge=restoreTile(block,q,tile,min(g,1.05));\n"
+            + "      float weight=max(smoothstep(0.055,0.18,delta),smoothstep(0.11,0.28,contrast(nearEdge,c)));\n"
+            + "      c=mix(c,nearEdge,0.96*weight);\n"
+            + "    }\n"
+            + "  }\n"
+            + "  pixel=vec4(c,1.);\n"
             + "}\n";
 
     public static final class DrawResult {
@@ -118,6 +143,7 @@ public class XingzhiRenderer {
         int uArea;
         int uSplit;
         int uInset;
+        int uPreserve;
     }
 
     private EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;
@@ -212,6 +238,11 @@ public class XingzhiRenderer {
 
     public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,
                            Map<String, byte[]> tables, Set<String> wantIds) {
+        return draw(source, cropX, cropY, cropW, cropH, tables, wantIds, true);
+    }
+
+    public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,
+                           Map<String, byte[]> tables, Set<String> wantIds, boolean preserve) {
         if (!initialized || source == null || source.isRecycled()) {
             return new DrawResult("error", null, 0, 0);
         }
@@ -241,6 +272,7 @@ public class XingzhiRenderer {
             GLES30.glUniform4f(sampleProg.uArea, ax, ay, aw, ah);
             GLES30.glUniform1f(sampleProg.uSplit, 0f);
             GLES30.glUniform1f(sampleProg.uInset, 0f);
+            GLES30.glUniform1f(sampleProg.uPreserve, 0f);
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
@@ -338,7 +370,8 @@ public class XingzhiRenderer {
             GLES30.glUniform2f(displayProg.uSize, surfW, surfH);
             GLES30.glUniform4f(displayProg.uArea, ax, ay, aw, ah);
             GLES30.glUniform1f(displayProg.uSplit, 0f);
-            GLES30.glUniform1f(displayProg.uInset, 2.0f);
+            GLES30.glUniform1f(displayProg.uInset, 2.5f);
+            GLES30.glUniform1f(displayProg.uPreserve, preserve ? 1f : 0f);
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
@@ -397,6 +430,7 @@ public class XingzhiRenderer {
         info.uArea = GLES30.glGetUniformLocation(prog, "area");
         info.uSplit = GLES30.glGetUniformLocation(prog, "split");
         info.uInset = GLES30.glGetUniformLocation(prog, "inset");
+        info.uPreserve = GLES30.glGetUniformLocation(prog, "preserve");
         GLES30.glUniform1i(GLES30.glGetUniformLocation(prog, "frame"), 0);
         GLES30.glUniform1i(GLES30.glGetUniformLocation(prog, "layoutMap"), 1);
         return info;
