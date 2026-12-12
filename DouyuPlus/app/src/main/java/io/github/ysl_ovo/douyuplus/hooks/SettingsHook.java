@@ -518,7 +518,7 @@ public class SettingsHook {
                 DouyuPlusConfig.KEY_XINGZHI,
                 true
         );
-        addToggle(
+        addSwitchRow(
                 activity,
                 root,
                 "星织 · 2K 原画抓取",
