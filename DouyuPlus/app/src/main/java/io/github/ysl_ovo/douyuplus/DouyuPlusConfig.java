@@ -4,9 +4,12 @@ import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.concurrent.ConcurrentHashMap;
+
 public class DouyuPlusConfig {
     private static final String PREF_NAME = "douyuplus_settings";
     private static volatile SharedPreferences sPrefs;
+    private static final ConcurrentHashMap<String, Boolean> sBoolCache = new ConcurrentHashMap<>();
 
     public static final String KEY_AD_BLOCK = "enable_ad_block";
     public static final String KEY_PAD_MODE = "enable_pad_mode";
@@ -71,16 +74,27 @@ public class DouyuPlusConfig {
     }
 
     public static boolean isEnabled(String key, boolean defValue) {
+        Boolean cached = sBoolCache.get(key);
+        if (cached != null) return cached;
         SharedPreferences prefs = getPrefs(null);
-        return prefs != null ? prefs.getBoolean(key, defValue) : defValue;
+        if (prefs == null) return defValue;
+        boolean val = prefs.getBoolean(key, defValue);
+        sBoolCache.put(key, val);
+        return val;
     }
 
     public static boolean isEnabled(Context context, String key, boolean defValue) {
+        Boolean cached = sBoolCache.get(key);
+        if (cached != null) return cached;
         SharedPreferences prefs = getPrefs(context);
-        return prefs != null ? prefs.getBoolean(key, defValue) : defValue;
+        if (prefs == null) return defValue;
+        boolean val = prefs.getBoolean(key, defValue);
+        sBoolCache.put(key, val);
+        return val;
     }
 
     public static void setEnabled(Context context, String key, boolean value) {
+        sBoolCache.put(key, value);
         SharedPreferences prefs = getPrefs(context);
         if (prefs != null) {
             prefs.edit().putBoolean(key, value).apply();

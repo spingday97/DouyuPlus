@@ -20,6 +20,7 @@ import android.text.TextUtils;
 import android.util.Base64;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.PixelCopy;
@@ -309,6 +310,10 @@ public class XingzhiHook {
         private volatile boolean paused = false;
         private volatile boolean copyInFlight = false;
         private volatile int glBusySlot = -1;
+        private volatile boolean vsyncScheduled = false;
+        private long lastPosCheckAt = 0L;
+        private volatile boolean uiRestoredVisible = false;
+        private volatile String lastUiTitle = "";
 
         private volatile float cropX = 0f, cropY = 0f, cropW = 0f, cropH = 0f;
         private volatile boolean hasCrop = false;
@@ -374,24 +379,40 @@ public class XingzhiHook {
             }
         };
 
-        private final Runnable frameTicker = new Runnable() {
+        private final Choreographer.FrameCallback vsyncCallback = new Choreographer.FrameCallback() {
             @Override
-            public void run() {
-                if (detached) return;
-                if (paused) {
-                    sMain.postDelayed(this, 200);
-                    return;
-                }
-                if (auth != null && hasCrop && System.currentTimeMillis() < goodUntil
+            public void doFrame(long frameTimeNanos) {
+                vsyncScheduled = false;
+                if (detached || paused) return;
+                long now = System.currentTimeMillis();
+                if (auth != null && hasCrop && now < goodUntil
                         && trackedVideoView != null && overlayView != null) {
-                    positionOverlay();
-                    if (renderer.isInitialized()) {
-                        captureAndDraw();
+                    if (now - lastPosCheckAt >= 500L) {
+                        lastPosCheckAt = now;
+                        positionOverlay();
                     }
+                    if (renderer.isInitialized()) captureAndDraw();
                 }
-                sMain.postDelayed(this, 16);
+                scheduleNextFrame();
             }
         };
+
+        private final Runnable frameTicker = new Runnable() {
+            @Override
+            public void run() { scheduleNextFrame(); }
+        };
+
+        private void scheduleNextFrame() {
+            if (detached || paused || vsyncScheduled) return;
+            vsyncScheduled = true;
+            Choreographer.getInstance().postFrameCallback(vsyncCallback);
+        }
+
+        private void stopFrameLoop() {
+            vsyncScheduled = false;
+            sMain.removeCallbacks(frameTicker);
+            try { Choreographer.getInstance().removeFrameCallback(vsyncCallback); } catch (Throwable ignored) {}
+        }
 
         Session(Activity act) {
             this.actRef = new WeakReference<>(act);
@@ -422,6 +443,10 @@ public class XingzhiHook {
 
         void pauseCapture() {
             paused = true;
+            uiRestoredVisible = false;
+            lastUiTitle = "";
+            lastPosCheckAt = 0L;
+            stopFrameLoop();
             if (overlayView != null) overlayView.setAlpha(0f);
             if (coverView != null) coverView.setVisibility(View.GONE);
         }
@@ -433,7 +458,8 @@ public class XingzhiHook {
             glBusySlot = -1;
             if (coverView != null) coverView.setVisibility(View.VISIBLE);
             nextPollAt = 0;
-            sMain.removeCallbacks(frameTicker);
+            lastPosCheckAt = 0L;
+            stopFrameLoop();
             sMain.postDelayed(frameTicker, 80);
             if (overlayView != null && overlayView.isAvailable() && !renderer.isInitialized()) {
                 final SurfaceTexture st = overlayView.getSurfaceTexture();
@@ -1500,24 +1526,23 @@ public class XingzhiHook {
                         }
                     }
                     final String sizeStr = info.width + " × " + info.height;
-                    sMain.post(() -> {
-                        if (detached || overlayView == null) return;
-                        if (overlayView.getAlpha() < 1f) {
-                            overlayView.setAlpha(1f);
-                            positionOverlay();
-                        }
-                        if (coverView != null) uncover();
-                        if (!active) {
-                            active = true;
-                            setCollapsed(true);
-                        }
-                        updatePanelAppearance();
-                        setTitle(!TextUtils.isEmpty(sessionKey) ? "本地还原" : "已还原");
-                        if (!sizeStr.equals(lastSize)) {
-                            lastSize = sizeStr;
-                            say("只还原视频区域 · " + sizeStr, true);
-                        }
-                    });
+                    final String wantTitle = !TextUtils.isEmpty(sk) ? "本地还原" : "已还原";
+                    if (!uiRestoredVisible || !active || !wantTitle.equals(lastUiTitle) || !sizeStr.equals(lastSize) || gapMasked) {
+                        sMain.post(() -> {
+                            if (detached || overlayView == null) return;
+                            if (overlayView.getAlpha() < 1f) {
+                                overlayView.setAlpha(1f);
+                                lastPosCheckAt = System.currentTimeMillis();
+                                positionOverlay();
+                            }
+                            uiRestoredVisible = true;
+                            if (coverView != null) uncover();
+                            if (!active) { active = true; setCollapsed(true); }
+                            updatePanelAppearance();
+                            if (!wantTitle.equals(lastUiTitle)) { lastUiTitle = wantTitle; setTitle(wantTitle); }
+                            if (!sizeStr.equals(lastSize)) { lastSize = sizeStr; say("只还原视频区域 · " + sizeStr, true); }
+                        });
+                    }
                 } else {
                     if ("region".equals(info.issue) && info.id != null) {
                         currentId = info.id;
@@ -1536,6 +1561,8 @@ public class XingzhiHook {
                         sMain.post(() -> maybePoll(false));
                     }
                     if (gap(info.issue, now)) return;
+                    uiRestoredVisible = false;
+                    lastUiTitle = "";
                     lastSize = "";
                     sMain.post(() -> {
                         if (detached) return;
@@ -1589,6 +1616,8 @@ public class XingzhiHook {
         }
 
         private void clearOverlay() {
+            uiRestoredVisible = false;
+            lastUiTitle = "";
             if (overlayView != null) overlayView.setAlpha(0f);
             tables.clear();
             regions.clear();
@@ -1670,7 +1699,7 @@ public class XingzhiHook {
             detached = true;
             if (sSession == this) sInTargetRoom = false;
             sMain.removeCallbacks(pollTicker);
-            sMain.removeCallbacks(frameTicker);
+            stopFrameLoop();
             detachVideoListener();
             uncover();
             removeOverlayView();

@@ -355,6 +355,8 @@ public class XingzhiRenderer {
     private int sourceW = 0;
     private int sourceH = 0;
     private boolean initialized = false;
+    private boolean contextCurrent = false;
+    private boolean hasShaderOverride = false;
 
     private ProgramInfo sampleProg;
     private ProgramInfo displayProg;
@@ -409,10 +411,12 @@ public class XingzhiRenderer {
             if (eglSurface == EGL14.EGL_NO_SURFACE) return false;
 
             if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;
+            contextCurrent = true;
 
             GLES30.glDisable(GLES30.GL_DITHER);
             XingzhiScriptRuntime.Snapshot snap = XingzhiScriptRuntime.get(null);
             activeInset = snap.inset;
+            hasShaderOverride = false;
             if (snap.hasShaderOverride) {
                 sampleProg = buildProgram(snap.fragmentCommon + snap.samplePass);
                 displayProg = buildProgram(snap.fragmentCommon + snap.displayPass);
@@ -421,6 +425,7 @@ public class XingzhiRenderer {
                     sampleProg = buildProgram(FRAGMENT_COMMON + SAMPLE_PASS);
                     displayProg = buildProgram(FRAGMENT_COMMON + DISPLAY_PASS);
                 } else {
+                    hasShaderOverride = true;
                     Log.i(TAG, "Loaded hot-updated Xingzhi shader v" + snap.version);
                 }
             } else {
@@ -481,6 +486,7 @@ public class XingzhiRenderer {
             return;
         }
         try {
+            contextCurrent = false;
             EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
             if (eglSurface != EGL14.EGL_NO_SURFACE) {
                 EGL14.eglDestroySurface(eglDisplay, eglSurface);
@@ -491,6 +497,7 @@ public class XingzhiRenderer {
             if (eglSurface == EGL14.EGL_NO_SURFACE || !EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
                 init(surfaceTexture);
             } else {
+                contextCurrent = true;
                 currentSurface = surfaceTexture;
             }
         } catch (Throwable t) {
@@ -498,27 +505,61 @@ public class XingzhiRenderer {
         }
     }
 
-    private ProbeOutcome probeMarker(float ax, float ay, float aw, float ah,
-                                     Map<String, byte[]> tables, Set<String> wantIds, String sessionKey) {
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
-        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
-                GLES30.GL_TEXTURE_2D, markerTex, 0);
-        GLES30.glViewport(0, 0, 80, 1);
-        GLES30.glUseProgram(sampleProg.program);
-        GLES30.glUniform2f(sampleProg.uSize, 80f, 1f);
-        GLES30.glUniform4f(sampleProg.uArea, ax, ay, aw, ah);
-        if (sampleProg.uSplit >= 0) GLES30.glUniform1f(sampleProg.uSplit, 0f);
-        if (sampleProg.uInset >= 0) GLES30.glUniform1f(sampleProg.uInset, 0f);
-        if (sampleProg.uAdjust >= 0) GLES30.glUniform3f(sampleProg.uAdjust, 0f, 0f, 0f);
-        if (sampleProg.uPreserve >= 0) GLES30.glUniform1f(sampleProg.uPreserve, 0f);
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+    private void sampleMarkerFromBitmap(Bitmap source, int bw, int bh,
+                                        float ax, float ay, float aw, float ah) {
+        final int maxX = bw - 1, maxY = bh - 1;
+        final float inv80 = 1f / 80f, inv45 = 1f / 45f;
+        final int py0 = Math.max(0, Math.min(maxY, (int) Math.floor(ay + ah * (0.5f - 0.19f) * inv45)));
+        final int py1 = Math.max(0, Math.min(maxY, (int) Math.floor(ay + ah * 0.5f * inv45)));
+        final int py2 = Math.max(0, Math.min(maxY, (int) Math.floor(ay + ah * (0.5f + 0.19f) * inv45)));
+        for (int x = 0; x < 80; x++) {
+            float fx = x + 0.5f;
+            int px0 = Math.max(0, Math.min(maxX, (int) Math.floor(ax + aw * (fx - 0.19f) * inv80)));
+            int px1 = Math.max(0, Math.min(maxX, (int) Math.floor(ax + aw * fx * inv80)));
+            int px2 = Math.max(0, Math.min(maxX, (int) Math.floor(ax + aw * (fx + 0.19f) * inv80)));
+            int r = 0, g = 0, b = 0, c;
+            c = source.getPixel(px0, py0); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = source.getPixel(px1, py0); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = source.getPixel(px2, py0); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = source.getPixel(px0, py1); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = source.getPixel(px1, py1); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = source.getPixel(px2, py1); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = source.getPixel(px0, py2); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = source.getPixel(px1, py2); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = source.getPixel(px2, py2); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            int idx = x * 4;
+            rowBytes[idx] = (byte) ((r + 4) / 9);
+            rowBytes[idx + 1] = (byte) ((g + 4) / 9);
+            rowBytes[idx + 2] = (byte) ((b + 4) / 9);
+            rowBytes[idx + 3] = (byte) 255;
+        }
+    }
 
-        markerBuf.rewind();
-        GLES30.glReadPixels(0, 0, 80, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, markerBuf);
-        markerBuf.rewind();
-        markerBuf.get(rowBytes);
+    private ProbeOutcome probeMarker(Bitmap source, int bw, int bh,
+                                     float ax, float ay, float aw, float ah,
+                                     Map<String, byte[]> tables, Set<String> wantIds, String sessionKey) {
+        if (!hasShaderOverride && source != null) {
+            sampleMarkerFromBitmap(source, bw, bh, ax, ay, aw, ah);
+        } else {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                    GLES30.GL_TEXTURE_2D, markerTex, 0);
+            GLES30.glViewport(0, 0, 80, 1);
+            GLES30.glUseProgram(sampleProg.program);
+            GLES30.glUniform2f(sampleProg.uSize, 80f, 1f);
+            GLES30.glUniform4f(sampleProg.uArea, ax, ay, aw, ah);
+            if (sampleProg.uSplit >= 0) GLES30.glUniform1f(sampleProg.uSplit, 0f);
+            if (sampleProg.uInset >= 0) GLES30.glUniform1f(sampleProg.uInset, 0f);
+            if (sampleProg.uAdjust >= 0) GLES30.glUniform3f(sampleProg.uAdjust, 0f, 0f, 0f);
+            if (sampleProg.uPreserve >= 0) GLES30.glUniform1f(sampleProg.uPreserve, 0f);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+            markerBuf.rewind();
+            GLES30.glReadPixels(0, 0, 80, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, markerBuf);
+            markerBuf.rewind();
+            markerBuf.get(rowBytes);
+        }
 
         boolean localMode = (sessionKey != null && !sessionKey.isEmpty());
         if (!localMode) {
@@ -633,78 +674,69 @@ public class XingzhiRenderer {
             return new DrawResult("error", null, 0, 0);
         }
         try {
-            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
-                return new DrawResult("error", null, 0, 0);
-            }
-            int bw = source.getWidth();
-            int bh = source.getHeight();
+            int bw = source.getWidth(), bh = source.getHeight();
             if (bw <= 0 || bh <= 0) return new DrawResult("error", null, 0, 0);
-
-            float ax = cropX * bw;
-            float ay = cropY * bh;
-            float aw = cropW * bw;
-            float ah = cropH * bh;
-
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
-            if (bw == sourceW && bh == sourceH) {
-                GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, source);
-            } else {
-                GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0);
-                sourceW = bw;
-                sourceH = bh;
+            float ax = cropX * bw, ay = cropY * bh, aw = cropW * bw, ah = cropH * bh;
+            boolean uploaded = false;
+            if (hasShaderOverride) {
+                if (!contextCurrent) {
+                    if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext))
+                        return new DrawResult("error", null, 0, 0);
+                    contextCurrent = true;
+                }
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                if (bw == sourceW && bh == sourceH) GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, source);
+                else { GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0); sourceW = bw; sourceH = bh; }
+                uploaded = true;
             }
-
             boolean used169Fit = false;
-            ProbeOutcome probe = probeMarker(ax, ay, aw, ah, tables, wantIds, sessionKey);
+            ProbeOutcome probe = probeMarker(source, bw, bh, ax, ay, aw, ah, tables, wantIds, sessionKey);
             if ("marker".equals(probe.issue)) {
-                float ratio = (float) bw / bh;
-                float target = 16f / 9f;
+                float ratio = (float) bw / bh, target = 16f / 9f;
                 if (Math.abs(ratio - target) > 0.03f) {
                     float fx = 0f, fy = 0f, fw = 1f, fh = 1f;
-                    if (ratio > target) {
-                        fw = target / ratio;
-                        fx = (1f - fw) * 0.5f;
-                    } else {
-                        fh = ratio / target;
-                        fy = (1f - fh) * 0.5f;
-                    }
-                    float fax = (fx + cropX * fw) * bw;
-                    float fay = (fy + cropY * fh) * bh;
-                    float faw = (cropW * fw) * bw;
-                    float fah = (cropH * fh) * bh;
-                    ProbeOutcome alt = probeMarker(fax, fay, faw, fah, tables, wantIds, sessionKey);
+                    if (ratio > target) { fw = target / ratio; fx = (1f - fw) * 0.5f; }
+                    else { fh = ratio / target; fy = (1f - fh) * 0.5f; }
+                    float fax = (fx + cropX * fw) * bw, fay = (fy + cropY * fh) * bh;
+                    float faw = (cropW * fw) * bw, fah = (cropH * fh) * bh;
+                    ProbeOutcome alt = probeMarker(source, bw, bh, fax, fay, faw, fah, tables, wantIds, sessionKey);
                     if (alt.issue == null || alt.detected) {
-                        probe = alt;
-                        ax = fax; ay = fay; aw = faw; ah = fah;
-                        used169Fit = true;
+                        probe = alt; ax = fax; ay = fay; aw = faw; ah = fah; used169Fit = true;
                     }
                 }
             }
-
-            int outW = Math.round(aw);
-            int outH = Math.round(ah);
+            int outW = Math.round(aw), outH = Math.round(ah);
             if (probe.issue == null && probe.id != null && regions != null) {
                 float[] known = regions.get(probe.id);
                 if (known != null && known.length >= 4 && (
-                        Math.abs(known[0] - cropX) > 0.000001f
-                        || Math.abs(known[1] - cropY) > 0.000001f
-                        || Math.abs(known[2] - cropW) > 0.000001f
-                        || Math.abs(known[3] - cropH) > 0.000001f)) {
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                        Math.abs(known[0] - cropX) > 0.000001f || Math.abs(known[1] - cropY) > 0.000001f
+                        || Math.abs(known[2] - cropW) > 0.000001f || Math.abs(known[3] - cropH) > 0.000001f)) {
+                    if (uploaded) GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
                     return new DrawResult("region", probe.id, outW, outH, used169Fit);
                 }
             }
             if (probe.issue != null) {
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                if (uploaded) GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
                 return new DrawResult(probe.issue, null, outW, outH, used169Fit, probe.copies);
             }
             String id = probe.id;
             boolean fine = probe.fine;
             byte[] tableBytes = tables.get(id);
             if (tableBytes == null) {
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                if (uploaded) GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
                 return new DrawResult("missing", id, outW, outH, used169Fit);
+            }
+            if (!contextCurrent) {
+                if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext))
+                    return new DrawResult("error", null, 0, 0);
+                contextCurrent = true;
+            }
+            if (!uploaded) {
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                if (bw == sourceW && bh == sourceH) GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, source);
+                else { GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0); sourceW = bw; sourceH = bh; }
             }
 
             if (!id.equals(uploadedTableId)) {
@@ -764,6 +796,7 @@ public class XingzhiRenderer {
             EGL14.eglSwapBuffers(eglDisplay, eglSurface);
             return new DrawResult(null, id, outW, outH, used169Fit, probe.copies);
         } catch (Throwable t) {
+            contextCurrent = false;
             Log.w(TAG, "draw error", t);
             return new DrawResult("error", null, 0, 0);
         }
@@ -802,6 +835,8 @@ public class XingzhiRenderer {
     public void release() {
         jsMarkerEngine.release();
         initialized = false;
+        contextCurrent = false;
+        hasShaderOverride = false;
         currentSurface = null;
         sourceW = 0;
         sourceH = 0;

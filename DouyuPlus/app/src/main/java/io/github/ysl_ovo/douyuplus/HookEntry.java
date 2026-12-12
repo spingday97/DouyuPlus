@@ -70,58 +70,29 @@ public class HookEntry implements IXposedHookLoadPackage {
         // 0. 设置页「斗鱼Plus 增强与平板设置」入口（始终挂载）
         SettingsHook.hook(lpparam);
 
-        // 1. 平板/大屏宽屏与横屏强制解锁（由设置页开关控制，默认关闭，开启后生效）
-        if (DouyuPlusConfig.isPadModeEnabled()) {
-            PadModeHook.hook(lpparam);
-        }
-
-        // 2. 无限制 +1 与双击弹幕 +1
-        if (DouyuPlusConfig.isAddOneNoCdEnabled()) {
-            AddOneHook.hook(lpparam);
-        }
-
-        // 3. 弹幕零宽防重后缀
-        if (DouyuPlusConfig.isDanmuSuffixEnabled()) {
-            DanmuSuffixHook.hook(lpparam);
-        }
-
-        // 4. 全屏弹幕净化
-        if (DouyuPlusConfig.isDanmuCleanEnabled()) {
-            DanmuCleanHook.hook(lpparam);
-        }
-
-        // 5. 去除广告、直播间底部广告、活动挂件与劣质游戏
-        if (DouyuPlusConfig.isAdBlockEnabled()) {
-            AdBlockHook.hook(lpparam);
-        }
-
-        // 6. 首页底部导航栏（「关注」替换、隐藏中间「+」号、自定义启动默认页各自独立受控）
+        // 1. 首屏/启动关键 Hook 保持同步挂载
+        if (DouyuPlusConfig.isPadModeEnabled()) PadModeHook.hook(lpparam);
+        if (DouyuPlusConfig.isAdBlockEnabled()) AdBlockHook.hook(lpparam);
         HomeTabHook.hook(lpparam);
-
-        // 7. 屏蔽更新弹窗（始终开启）
         DisableUpdateHook.hook(lpparam);
 
-        // 8. 解锁画质增强并启用高通 SGSR (Snapdragon Game Super Resolution) 超分算法
-        if (DouyuPlusConfig.isAiStrengthenEnabled()) {
-            AiStrengthenHook.hook(lpparam);
-        }
-
-        // 9. 重复飘屏弹幕合并显示 (xN 连击)
-        if (DouyuPlusConfig.isDanmuMergeEnabled()) {
-            DanmuMergeHook.hook(lpparam);
-        }
-
-        // 10. 自动切换最高画质 (支持 WiFi 下生效或始终生效)
-        AutoQualityHook.hook(lpparam);
-
-        // 10b. 星织 · 11921577 直播间原生画面还原
-        if (DouyuPlusConfig.isXingzhiEnabled()) {
-            XingzhiHook.hook(lpparam);
-        }
-
-        // 11. 调试模式：后台日志环形收集与测试运行器（仅在开启调试模式时激活）
-        if (DouyuPlusConfig.isDebugModeEnabled()) {
-            TestRunner.init(lpparam);
-        }
+        // 2. 直播间/弹幕/画质类 Hook 移至后台线程异步挂载，降低冷启动阻塞
+        Thread lazyHookThread = new Thread(() -> {
+            try {
+                if (DouyuPlusConfig.isAddOneNoCdEnabled()) AddOneHook.hook(lpparam);
+                if (DouyuPlusConfig.isDanmuSuffixEnabled()) DanmuSuffixHook.hook(lpparam);
+                if (DouyuPlusConfig.isDanmuCleanEnabled()) DanmuCleanHook.hook(lpparam);
+                if (DouyuPlusConfig.isDanmuMergeEnabled()) DanmuMergeHook.hook(lpparam);
+                if (DouyuPlusConfig.isAiStrengthenEnabled()) AiStrengthenHook.hook(lpparam);
+                AutoQualityHook.hook(lpparam);
+                if (DouyuPlusConfig.isXingzhiEnabled()) XingzhiHook.hook(lpparam);
+                if (DouyuPlusConfig.isDebugModeEnabled()) TestRunner.init(lpparam);
+                Log.i(TAG, "Lazy room/player hooks initialized");
+            } catch (Throwable t) {
+                Log.e(TAG, "Lazy hook initialization failed", t);
+            }
+        }, "DouyuPlus-LazyHooks");
+        lazyHookThread.setDaemon(true);
+        lazyHookThread.start();
     }
 }
