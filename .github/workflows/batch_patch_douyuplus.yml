@@ -41,8 +41,8 @@ jobs:
                '            int outW = Math.round(aw);\n            int outH = Math.round(ah);\n            String id = null;\n            boolean fine = false;\n            String transientIssue = null;\n            if (codes.isEmpty()) {\n                transientIssue = detected ? "missing" : "marker";\n            } else if (codes.size() == 2 && !Arrays.equals(codes.get(0), codes.get(1))) {\n                transientIssue = "marker";\n            } else {\n                byte[] code = codes.get(0);\n                fine = (code[0] & 0x80) != 0;\n                id = toHex(code);\n            }\n            if (transientIssue != null) {\n                // 1.5秒内遇到单帧同步条噪声或切表过渡时，沿用上一有效表继续渲染，避免频繁闪烁花屏\n                if (lastValidId != null && tables.containsKey(lastValidId)\n                        && System.currentTimeMillis() - lastValidAt < 1500L) {\n                    id = lastValidId;\n                    fine = lastValidFine;\n                } else {\n                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);\n                    return new DrawResult(transientIssue, null, outW, outH);\n                }\n            } else {\n                lastValidId = id;\n                lastValidFine = fine;\n                lastValidAt = System.currentTimeMillis();\n            }\n            byte[] tableBytes = tables.get(id);'),
               ('GLES30.glUniform1f(displayProg.uInset, 1.51f);',
                'GLES30.glUniform1f(displayProg.uInset, 2.0f);'),
-              ('        uploadedTableId = null;',
-               '        uploadedTableId = null;\n        lastValidId = null;\n        lastValidAt = 0L;'),
+              ('        initialized = false;\n        uploadedTableId = null;',
+               '        initialized = false;\n        uploadedTableId = null;\n        lastValidId = null;\n        lastValidAt = 0L;'),
           ])
 
           # 3. XingzhiHook: 1080p 原画级抓帧防降采样串色 + 更高帧率 + 防闪断
