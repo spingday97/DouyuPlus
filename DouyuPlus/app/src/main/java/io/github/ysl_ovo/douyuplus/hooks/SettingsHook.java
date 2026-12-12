@@ -524,7 +524,15 @@ public class SettingsHook {
                 "星织 · 2K 原画抓取",
                 "默认 1080p 抓取；仅在主播推流为真 2K（2560×1440）原画时开启，1080p 流开启反而会放大接缝并增加功耗",
                 DouyuPlusConfig.KEY_XINGZHI_CAPTURE_2K,
-                false
+                true
+        );
+        addSwitchRow(
+                activity,
+                root,
+                "星织 · 60fps 时域降噪",
+                "基于运动门控的跨帧时域降噪，压制 2K60 直播低码率颗粒蠕动与背景闪烁（防拖影保护）",
+                DouyuPlusConfig.KEY_XINGZHI_TEMPORAL,
+                true
         );
         addSwitchRow(
                 activity,

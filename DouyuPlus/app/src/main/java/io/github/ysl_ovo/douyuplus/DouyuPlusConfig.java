@@ -24,6 +24,7 @@ public class DouyuPlusConfig {
     public static final String KEY_XINGZHI_CAPTURE_2K = "xingzhi_capture_2k";
     public static final String KEY_XINGZHI_ENHANCE = "xingzhi_enhance";
     public static final String KEY_XINGZHI_ZERO_COPY = "xingzhi_zero_copy";
+    public static final String KEY_XINGZHI_TEMPORAL = "xingzhi_temporal";
     public static final String KEY_AI_STRENGTHEN_SGSR_LEVEL = "ai_strengthen_sgsr_level";
     public static final String KEY_AI_STRENGTHEN_CAS_LEVEL = "ai_strengthen_cas_level";
     public static final int DEFAULT_SGSR_LEVEL = 60;
@@ -133,7 +134,7 @@ public class DouyuPlusConfig {
     }
 
     public static boolean isXingzhiCapture2kEnabled() {
-        return isEnabled(KEY_XINGZHI_CAPTURE_2K, false);
+        return isEnabled(KEY_XINGZHI_CAPTURE_2K, true);
     }
 
     public static boolean isXingzhiEnhanceEnabled() {
@@ -142,6 +143,10 @@ public class DouyuPlusConfig {
 
     public static boolean isXingzhiZeroCopyEnabled() {
         return isEnabled(KEY_XINGZHI_ZERO_COPY, true);
+    }
+
+    public static boolean isXingzhiTemporalEnabled() {
+        return isEnabled(KEY_XINGZHI_TEMPORAL, true);
     }
 
     public static String getXingzhiUid(Context context) {

@@ -284,6 +284,7 @@ public class XingzhiHook {
         private Button sharpnessBtn;
         private Button captureResBtn;
         private Button enhanceBtn;
+        private Button temporalBtn;
         private TextView stateTv;
         private TextView diagTv;
         private volatile boolean preserveDetail = true;
@@ -480,7 +481,7 @@ public class XingzhiHook {
             panelRoot = buildFloatingPanel(act);
             panelRoot.setTag(PANEL_TAG);
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    dp(act, 240), ViewGroup.LayoutParams.WRAP_CONTENT);
+                    dp(act, 220), ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.gravity = Gravity.TOP | Gravity.END;
             lp.topMargin = dp(act, 84);
             lp.rightMargin = dp(act, 12);
@@ -493,7 +494,7 @@ public class XingzhiHook {
         private LinearLayout buildFloatingPanel(final Activity act) {
             LinearLayout card = new LinearLayout(act);
             card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10));
+            card.setPadding(dp(act, 10), dp(act, 8), dp(act, 10), dp(act, 8));
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(Color.parseColor("#F5FCFFFD"));
             bg.setCornerRadius(dp(act, 12));
@@ -593,40 +594,55 @@ public class XingzhiHook {
             copyBtn.setOnClickListener(v -> copyCommand(act));
             bodyLayout.addView(copyBtn, btnLp(act));
 
-            refreshPosBtn = makeBtn(act, "更新位置", "#E6F1ED", Color.parseColor("#1D5C4C"));
+            LinearLayout actionRow = makeRow(act);
+            refreshPosBtn = makeChipBtn(act, "更新位置", "#E6F1ED", Color.parseColor("#1D5C4C"));
             refreshPosBtn.setVisibility(View.GONE);
             refreshPosBtn.setOnClickListener(v -> maybePoll(true));
-            bodyLayout.addView(refreshPosBtn, btnLp(act));
+            actionRow.addView(refreshPosBtn, chipLp(act, 0));
 
-            lockBtn = makeBtn(act, "关闭还原", "#EDF4F1", Color.parseColor("#216351"));
+            lockBtn = makeChipBtn(act, "关闭还原", "#EDF4F1", Color.parseColor("#216351"));
             lockBtn.setVisibility(View.GONE);
             lockBtn.setOnClickListener(v -> reset("本页已停止还原。"));
-            bodyLayout.addView(lockBtn, btnLp(act));
+            actionRow.addView(lockBtn, chipLp(act, 5));
+            bodyLayout.addView(actionRow, rowLp(act));
 
-            sharpnessBtn = makeBtn(act, "画质：清晰优先", "#F2F7F5", Color.parseColor("#154737"));
+            LinearLayout gridRow1 = makeRow(act);
+            sharpnessBtn = makeChipBtn(act, "清晰优先", "#F2F7F5", Color.parseColor("#154737"));
             sharpnessBtn.setOnClickListener(v -> {
                 preserveDetail = !preserveDetail;
-                sharpnessBtn.setText(preserveDetail ? "画质：清晰优先" : "画质：接缝柔和");
+                sharpnessBtn.setText(preserveDetail ? "清晰优先" : "接缝柔和");
             });
-            bodyLayout.addView(sharpnessBtn, btnLp(act));
+            gridRow1.addView(sharpnessBtn, chipLp(act, 0));
 
             boolean cap2kInit = DouyuPlusConfig.isXingzhiCapture2kEnabled();
-            captureResBtn = makeBtn(act, cap2kInit ? "抓取：2K" : "抓取：1080p", "#F2F7F5", Color.parseColor("#154737"));
+            captureResBtn = makeChipBtn(act, cap2kInit ? "分辨率：2K" : "分辨率：1080p", "#F2F7F5", Color.parseColor("#154737"));
             captureResBtn.setOnClickListener(v -> {
                 boolean next = !DouyuPlusConfig.isXingzhiCapture2kEnabled();
                 DouyuPlusConfig.setEnabled(act, DouyuPlusConfig.KEY_XINGZHI_CAPTURE_2K, next);
-                captureResBtn.setText(next ? "抓取：2K" : "抓取：1080p");
+                captureResBtn.setText(next ? "分辨率：2K" : "分辨率：1080p");
             });
-            bodyLayout.addView(captureResBtn, btnLp(act));
+            gridRow1.addView(captureResBtn, chipLp(act, 5));
+            bodyLayout.addView(gridRow1, rowLp(act));
 
+            LinearLayout gridRow2 = makeRow(act);
             boolean enhInit = DouyuPlusConfig.isXingzhiEnhanceEnabled();
-            enhanceBtn = makeBtn(act, enhInit ? "画质增强：开" : "画质增强：关", "#F2F7F5", Color.parseColor("#154737"));
+            enhanceBtn = makeChipBtn(act, enhInit ? "画质：满血" : "画质：原生", "#F2F7F5", Color.parseColor("#154737"));
             enhanceBtn.setOnClickListener(v -> {
                 boolean next = !DouyuPlusConfig.isXingzhiEnhanceEnabled();
                 DouyuPlusConfig.setEnabled(act, DouyuPlusConfig.KEY_XINGZHI_ENHANCE, next);
-                enhanceBtn.setText(next ? "画质增强：开" : "画质增强：关");
+                enhanceBtn.setText(next ? "画质：满血" : "画质：原生");
             });
-            bodyLayout.addView(enhanceBtn, btnLp(act));
+            gridRow2.addView(enhanceBtn, chipLp(act, 0));
+
+            boolean tmpInit = DouyuPlusConfig.isXingzhiTemporalEnabled();
+            temporalBtn = makeChipBtn(act, tmpInit ? "降噪：开" : "降噪：关", "#F2F7F5", Color.parseColor("#154737"));
+            temporalBtn.setOnClickListener(v -> {
+                boolean next = !DouyuPlusConfig.isXingzhiTemporalEnabled();
+                DouyuPlusConfig.setEnabled(act, DouyuPlusConfig.KEY_XINGZHI_TEMPORAL, next);
+                temporalBtn.setText(next ? "降噪：开" : "降噪：关");
+            });
+            gridRow2.addView(temporalBtn, chipLp(act, 5));
+            bodyLayout.addView(gridRow2, rowLp(act));
 
             stateTv = new TextView(act);
             stateTv.setText("仅对 11921577 直播间生效。");
@@ -646,15 +662,7 @@ public class XingzhiHook {
             dlp.topMargin = dp(act, 3);
             bodyLayout.addView(diagTv, dlp);
 
-            XingzhiScriptRuntime.Snapshot snap = XingzhiScriptRuntime.get(act);
-            TextView verTv = new TextView(act);
-            verTv.setText("星织 " + snap.version + (snap.imported ? "（热更新）" : ""));
-            verTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-            verTv.setTextColor(Color.parseColor("#637871"));
-            LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            vlp.topMargin = dp(act, 4);
-            bodyLayout.addView(verTv, vlp);
+
 
             card.addView(bodyLayout, blp);
             return card;
@@ -680,7 +688,45 @@ public class XingzhiHook {
         private LinearLayout.LayoutParams btnLp(Context ctx) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.topMargin = dp(ctx, 6);
+            lp.topMargin = dp(ctx, 5);
+            return lp;
+        }
+
+        private LinearLayout makeRow(Context ctx) {
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            return row;
+        }
+
+        private LinearLayout.LayoutParams rowLp(Context ctx) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(ctx, 5);
+            return lp;
+        }
+
+        private Button makeChipBtn(Context ctx, String text, String bgHex, int fgColor) {
+            Button b = new Button(ctx);
+            b.setText(text);
+            b.setAllCaps(false);
+            b.setSingleLine(true);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            b.setTextColor(fgColor);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            b.setMinHeight(0);
+            b.setMinimumHeight(0);
+            b.setPadding(dp(ctx, 4), dp(ctx, 5), dp(ctx, 4), dp(ctx, 5));
+            GradientDrawable d = new GradientDrawable();
+            d.setColor(Color.parseColor(bgHex));
+            d.setCornerRadius(dp(ctx, 6));
+            b.setBackground(d);
+            return b;
+        }
+
+        private LinearLayout.LayoutParams chipLp(Context ctx, int leftDp) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (leftDp > 0) lp.leftMargin = dp(ctx, leftDp);
             return lp;
         }
 
@@ -696,7 +742,7 @@ public class XingzhiHook {
             if (panelRoot != null && act != null) {
                 ViewGroup.LayoutParams lp = panelRoot.getLayoutParams();
                 if (lp != null) {
-                    lp.width = value ? ViewGroup.LayoutParams.WRAP_CONTENT : dp(act, 240);
+                    lp.width = value ? ViewGroup.LayoutParams.WRAP_CONTENT : dp(act, 220);
                     panelRoot.setLayoutParams(lp);
                 }
             }
@@ -813,6 +859,7 @@ public class XingzhiHook {
                         if (n != rev || detached) return;
                         startBtn.setVisibility(View.GONE);
                         uidInput.setEnabled(false);
+                        uidInput.setVisibility(View.GONE);
                         copyBtn.setText("复制 " + cmd);
                         copyBtn.setVisibility(View.VISIBLE);
                         lockBtn.setVisibility(View.VISIBLE);
@@ -1428,7 +1475,7 @@ public class XingzhiHook {
             try {
                 if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
                 final String sk = sessionKey;
-                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail, regions, sk, DouyuPlusConfig.isXingzhiEnhanceEnabled());
+                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail, regions, sk, DouyuPlusConfig.isXingzhiEnhanceEnabled(), DouyuPlusConfig.isXingzhiTemporalEnabled());
                 handleDrawResult(info, false);
             } finally {
                 frameInFlight = false;
@@ -1655,7 +1702,7 @@ public class XingzhiHook {
                 startBtn.setVisibility(View.VISIBLE);
                 startBtn.setEnabled(true);
             }
-            if (uidInput != null) uidInput.setEnabled(true);
+            if (uidInput != null) { uidInput.setEnabled(true); uidInput.setVisibility(View.VISIBLE); }
             setTitle("视频解锁");
             setCollapsed(false);
             say(reason, false);

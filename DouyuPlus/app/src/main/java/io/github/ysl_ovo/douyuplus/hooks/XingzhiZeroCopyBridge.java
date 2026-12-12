@@ -300,7 +300,8 @@ public final class XingzhiZeroCopyBridge {
                         restoreActive && provider.isPreserveDetail(),
                         restoreActive ? provider.getRegions() : null,
                         restoreActive ? provider.getSessionKey() : null,
-                        DouyuPlusConfig.isXingzhiEnhanceEnabled()
+                        DouyuPlusConfig.isXingzhiEnhanceEnabled(),
+                        DouyuPlusConfig.isXingzhiTemporalEnabled()
                 );
                 if (restoreActive && res != null) {
                     provider.onZeroCopyDrawResult(res);
