@@ -276,6 +276,7 @@ public class XingzhiHook {
         private Button refreshPosBtn;
         private Button lockBtn;
         private Button sharpnessBtn;
+        private Button captureResBtn;
         private TextView stateTv;
         private TextView diagTv;
         private volatile boolean preserveDetail = true;
@@ -582,6 +583,15 @@ public class XingzhiHook {
                 sharpnessBtn.setText(preserveDetail ? "画质：清晰优先" : "画质：接缝柔和");
             });
             bodyLayout.addView(sharpnessBtn, btnLp(act));
+
+            boolean cap2kInit = DouyuPlusConfig.isXingzhiCapture2kEnabled();
+            captureResBtn = makeBtn(act, cap2kInit ? "抓取：2K" : "抓取：1080p", "#F2F7F5", Color.parseColor("#154737"));
+            captureResBtn.setOnClickListener(v -> {
+                boolean next = !DouyuPlusConfig.isXingzhiCapture2kEnabled();
+                DouyuPlusConfig.setEnabled(act, DouyuPlusConfig.KEY_XINGZHI_CAPTURE_2K, next);
+                captureResBtn.setText(next ? "抓取：2K" : "抓取：1080p");
+            });
+            bodyLayout.addView(captureResBtn, btnLp(act));
 
             stateTv = new TextView(act);
             stateTv.setText("仅对 11921577 直播间生效。");
