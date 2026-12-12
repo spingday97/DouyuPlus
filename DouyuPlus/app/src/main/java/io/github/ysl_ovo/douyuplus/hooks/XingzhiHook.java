@@ -90,6 +90,7 @@ public class XingzhiHook {
     private static Session sSession;
     private static volatile boolean sInTargetRoom = false;
     private static volatile long sPreferOriginUntil = 0L;
+    private static volatile long sFailoverUntil = 0L;
 
     public static boolean isInXingzhiRoom() {
         return sInTargetRoom && DouyuPlusConfig.isXingzhiEnabled();
@@ -322,6 +323,7 @@ public class XingzhiHook {
         private volatile long currentSince = 0L;
         private volatile long period = 2000L;
         private volatile long roundTrip = 300L;
+        private volatile long jitter = 0L;
         private volatile String lastSize = "";
 
         private final Set<String> wantIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -782,8 +784,9 @@ public class XingzhiHook {
                     if (tables.containsKey(id)) ahead++;
                 }
             }
-            if (ahead >= 2) return now + 2250L;
-            if (ahead == 1) return now + 1200L;
+            long margin = Math.min(roundTrip > 800L ? 100L : 300L, Math.max(0L, jitter - 100L));
+            if (ahead >= 2) return now + 2250L - margin;
+            if (ahead == 1) return now + 1200L - margin;
             if (currentSince == 0L) return now + 600L;
             long left = currentSince + period - now;
             if (left > 300L) return now + Math.max(250L, left - roundTrip - 250L);
@@ -976,6 +979,7 @@ public class XingzhiHook {
                     failures = 0;
                     retryAt = 0L;
                     verified = true;
+                    jitter = Math.min(700L, Math.round((3.0 * jitter + Math.abs((at - reqStart) - roundTrip)) / 4.0));
                     roundTrip = Math.max(100L, Math.min(1100L, Math.round((roundTrip + Math.max(0L, at - reqStart)) / 2.0)));
                     long expiresIn = Math.min(answer.optLong("expiresIn", 5000L), 10000L);
                     goodUntil = reqStart + expiresIn;
@@ -1412,6 +1416,7 @@ public class XingzhiHook {
             retryAt = 0L;
             fastRetry = 0;
             roundTrip = 300L;
+            jitter = 0L;
             clearOverlay();
             uncover();
             if (diagTv != null) {
@@ -1508,7 +1513,9 @@ public class XingzhiHook {
         final AtomicBoolean[] started = {new AtomicBoolean(false), new AtomicBoolean(false)};
         final AtomicBoolean graceScheduled = new AtomicBoolean(false);
         final Object lock = new Object();
-        final int first = ("watch".equals(type) && (urgent || future) && System.currentTimeMillis() < sPreferOriginUntil) ? 1 : 0;
+        final boolean initial = "status".equals(type);
+        final long nowMs = System.currentTimeMillis();
+        final int first = (nowMs < sFailoverUntil || ("watch".equals(type) && (urgent || future) && nowMs < sPreferOriginUntil)) ? 1 : 0;
 
         final Runnable[] startIdx = new Runnable[2];
         for (int idx = 0; idx < 2; idx++) {
@@ -1518,7 +1525,7 @@ public class XingzhiHook {
                 sGatePool.execute(() -> {
                     String[] eps = XingzhiScriptRuntime.get(null).endpoints;
                     String ep = eps[index < eps.length ? index : 0];
-                    JSONObject r = postJson(type, ep + type, body, 2800);
+                    JSONObject r = postJson(type, ep + type, body, initial ? 5500 : 2800);
                     boolean triggerOther = false;
                     boolean scheduleGrace = false;
                     synchronized (lock) {
@@ -1534,6 +1541,13 @@ public class XingzhiHook {
                         if (isUsefulAnswer(type, r, ids, need, checkProof, future)) {
                             if (urgent && "ok".equals(st)) {
                                 sPreferOriginUntil = (index == 1) ? (System.currentTimeMillis() + 20000L) : 0L;
+                            }
+                            if ("ok".equals(st) || "online".equals(st)) {
+                                if (index == 0) {
+                                    sFailoverUntil = 0L;
+                                } else if (first == 0 && (primaryRef.get() == null || "network".equals(primaryRef.get().optString("state", "network")))) {
+                                    sFailoverUntil = System.currentTimeMillis() + 15000L;
+                                }
                             }
                             finalRes.set(r);
                             latch.countDown();
@@ -1587,7 +1601,7 @@ public class XingzhiHook {
         try {
             if (!latch.await(hedgeMs, TimeUnit.MILLISECONDS)) {
                 startIdx[1 - first].run();
-                latch.await(3900L - hedgeMs, TimeUnit.MILLISECONDS);
+                latch.await((initial ? 6400L : 3900L) - hedgeMs, TimeUnit.MILLISECONDS);
             }
         } catch (InterruptedException ignored) {}
 

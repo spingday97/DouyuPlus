@@ -26,7 +26,7 @@ import io.github.ysl_ovo.douyuplus.DouyuPlusConfig;
  */
 public final class XingzhiScriptRuntime {
     private static final String TAG = "DouyuPlus_XingzhiRT";
-    public static final String BUILTIN_VERSION = "2.0.7";
+    public static final String BUILTIN_VERSION = "2.1.1";
     public static final String[] BUILTIN_ENDPOINTS = {
             "https://bc.qxdev.top/xingzhi/v2/",
             "https://xingzhi-live-gate.hanniber123.chatgpt.site/v2/"
@@ -334,9 +334,32 @@ public final class XingzhiScriptRuntime {
                 try {
                     if (probe.init(readMarkerJs)) {
                         int[] zeros = new int[320];
-                        Set<String> w = new java.util.HashSet<>();
-                        MarkerBridgeResult r = probe.run(zeros, java.util.Collections.emptyMap(), w);
-                        jsMarkerReady = (r != null && "marker".equals(r.issue));
+                        Set<String> w0 = new java.util.HashSet<>();
+                        MarkerBridgeResult r0 = probe.run(zeros, java.util.Collections.emptyMap(), w0);
+
+                        int[] sampleRow = new int[320];
+                        int[] testBytes = {0x81, 0x23, 0x45, 0x67, 0x89};
+                        for (int half = 0; half < 2; half++) {
+                            for (int i = 0; i < 40; i++) {
+                                int bit = ((testBytes[i >> 3] & (128 >> (i % 8))) != 0) ? 255 : 0;
+                                int j = (half * 40 + i) * 4;
+                                sampleRow[j] = bit;
+                                sampleRow[j + 1] = bit;
+                                sampleRow[j + 2] = bit;
+                                sampleRow[j + 3] = 255;
+                            }
+                        }
+                        Set<String> wMiss = new java.util.HashSet<>();
+                        MarkerBridgeResult rMiss = probe.run(sampleRow, java.util.Collections.emptyMap(), wMiss);
+
+                        java.util.Map<String, byte[]> fakeTables = new java.util.HashMap<>();
+                        fakeTables.put("8123456789", new byte[1]);
+                        Set<String> wHit = new java.util.HashSet<>();
+                        MarkerBridgeResult rHit = probe.run(sampleRow, fakeTables, wHit);
+
+                        jsMarkerReady = (r0 != null && "marker".equals(r0.issue))
+                                && (rMiss != null && "missing".equals(rMiss.issue) && wMiss.contains("8123456789"))
+                                && (rHit != null && rHit.issue == null && "8123456789".equals(rHit.id) && rHit.fine);
                     }
                 } finally {
                     probe.release();
@@ -365,10 +388,19 @@ public final class XingzhiScriptRuntime {
         );
     }
 
+    private static final String RHINO_POLYFILL =
+            "if(typeof Uint8Array!=='undefined'&&!Uint8Array.prototype.some){"
+            + "Uint8Array.prototype.some=function(fn,t){for(var i=0;i<this.length;i++){if(fn.call(t,this[i],i,this))return true;}return false;};}"
+            + "if(typeof Uint8Array!=='undefined'&&!Uint8Array.prototype.every){"
+            + "Uint8Array.prototype.every=function(fn,t){for(var i=0;i<this.length;i++){if(!fn.call(t,this[i],i,this))return false;}return true;};}\n";
+
     private static String normalizeForRhino(String js) {
         if (js == null) return "";
-        // Rhino 1.7.15 does not support ES2019 optional catch binding `catch{}`
-        return js.replaceAll("catch\\s*\\{", "catch(_e){");
+        // Rhino 1.7.15: (1) no ES2019 optional catch `catch{}`, (2) `const` inside loops freezes at iteration 0,
+        // (3) Uint8Array.prototype lacks .some()/.every()
+        String out = js.replaceAll("catch\\s*\\{", "catch(_e){");
+        out = out.replaceAll("\\bconst\\b", "var");
+        return RHINO_POLYFILL + out;
     }
 
     private static String extractGroup(String text, String regex) {
