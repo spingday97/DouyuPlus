@@ -26,10 +26,9 @@ import io.github.ysl_ovo.douyuplus.DouyuPlusConfig;
  */
 public final class XingzhiScriptRuntime {
     private static final String TAG = "DouyuPlus_XingzhiRT";
-    public static final String BUILTIN_VERSION = "2.1.1";
+    public static final String BUILTIN_VERSION = "2.3.0";
     public static final String[] BUILTIN_ENDPOINTS = {
-            "https://bc.qxdev.top/xingzhi/v2/",
-            "https://xingzhi-live-gate.hanniber123.chatgpt.site/v2/"
+            "https://139.224.198.64/xingzhi/v2/"
     };
 
     private static volatile Snapshot sCached;
@@ -293,6 +292,12 @@ public final class XingzhiScriptRuntime {
                 if (!TextUtils.isEmpty(u)) epList.add(u);
             }
         }
+        if (epList.isEmpty()) {
+            String singleEp = extractGroup(raw, "const\\s+endpoint\\s*=\\s*['\"](https://[^'\"]+)['\"]");
+            if (!TextUtils.isEmpty(singleEp)) {
+                epList.add(singleEp);
+            }
+        }
         String[] endpoints = epList.isEmpty() ? BUILTIN_ENDPOINTS : epList.toArray(new String[0]);
 
         float inset = 2.5f;
@@ -400,6 +405,7 @@ public final class XingzhiScriptRuntime {
         // (3) Uint8Array.prototype lacks .some()/.every()
         String out = js.replaceAll("catch\\s*\\{", "catch(_e){");
         out = out.replaceAll("\\bconst\\b", "var");
+        out = out.replace("access?.resolve", "(access && access.resolve)");
         return RHINO_POLYFILL + out;
     }
 

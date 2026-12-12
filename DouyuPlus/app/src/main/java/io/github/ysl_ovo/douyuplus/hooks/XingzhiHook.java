@@ -78,8 +78,7 @@ public class XingzhiHook {
     private static final String COVER_TAG = "xingzhi_cover";
     private static final String PANEL_TAG = "xingzhi_panel";
     private static final String[] ENDPOINTS = {
-            "https://bc.qxdev.top/xingzhi/v2/",
-            "https://xingzhi-live-gate.hanniber123.chatgpt.site/v2/"
+            "https://139.224.198.64/xingzhi/v2/"
     };
 
     private static final Handler sMain = new Handler(Looper.getMainLooper());
@@ -274,6 +273,7 @@ public class XingzhiHook {
         private EditText uidInput;
         private Button startBtn;
         private Button copyBtn;
+        private Button refreshPosBtn;
         private Button lockBtn;
         private Button sharpnessBtn;
         private TextView stateTv;
@@ -328,6 +328,12 @@ public class XingzhiHook {
         private volatile long roundTrip = 300L;
         private volatile long jitter = 0L;
         private volatile String lastSize = "";
+        private volatile String sessionKey = "";
+        private volatile boolean localMatched = false;
+        private volatile long mismatchSince = 0L;
+        private volatile long mismatchLast = 0L;
+        private volatile int mismatchFrames = 0;
+        private volatile int mismatchDuplicates = 0;
 
         private final Set<String> wantIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
         private final Map<String, float[]> regions = new ConcurrentHashMap<>();
@@ -354,7 +360,9 @@ public class XingzhiHook {
                 }
                 updatePanelAppearance();
                 if (!paused) {
-                    maybePoll();
+                    if (TextUtils.isEmpty(sessionKey)) {
+                        maybePoll(false);
+                    }
                     if (hasCrop && System.currentTimeMillis() < goodUntil) {
                         ensureVideoAttached();
                     }
@@ -429,8 +437,8 @@ public class XingzhiHook {
                     glHandler.post(() -> renderer.init(st));
                 }
             }
-            if (auth != null) {
-                maybePoll();
+            if (auth != null && TextUtils.isEmpty(sessionKey)) {
+                maybePoll(false);
             }
         }
 
@@ -557,6 +565,11 @@ public class XingzhiHook {
             copyBtn.setVisibility(View.GONE);
             copyBtn.setOnClickListener(v -> copyCommand(act));
             bodyLayout.addView(copyBtn, btnLp(act));
+
+            refreshPosBtn = makeBtn(act, "更新位置", "#E6F1ED", Color.parseColor("#1D5C4C"));
+            refreshPosBtn.setVisibility(View.GONE);
+            refreshPosBtn.setOnClickListener(v -> maybePoll(true));
+            bodyLayout.addView(refreshPosBtn, btnLp(act));
 
             lockBtn = makeBtn(act, "关闭还原", "#EDF4F1", Color.parseColor("#216351"));
             lockBtn.setVisibility(View.GONE);
@@ -799,6 +812,7 @@ public class XingzhiHook {
         private static String reasonText(String code) {
             if ("conflict".equals(code)) return "同步标记冲突";
             if ("marker".equals(code)) return "未读到同步条";
+            if ("key".equals(code)) return "场次标记不匹配";
             if ("missing".equals(code)) return "等待还原数据";
             if ("region".equals(code)) return "视频区域变化";
             if ("switch".equals(code)) return "播放器切换";
@@ -816,7 +830,7 @@ public class XingzhiHook {
             if (elapsed > 180L) setTitle("同步中");
             if (elapsed >= 4000L && !gapMasked) {
                 gapMasked = true;
-                final String msg = lastReason + "，正在重新同步。";
+                final String msg = lastReason + (!TextUtils.isEmpty(sessionKey) ? "，若主播移动了视频，请点「更新位置」。" : "，正在重新同步。");
                 sMain.post(() -> {
                     showCover(Color.BLACK, "");
                     say(msg, false);
@@ -904,20 +918,27 @@ public class XingzhiHook {
         }
 
         private void maybePoll() {
+            maybePoll(false);
+        }
+
+        private void maybePoll(final boolean manual) {
             if (polling || auth == null || detached) return;
+            if (!TextUtils.isEmpty(sessionKey) && !manual) return;
             List<String> missingIds = new ArrayList<>();
-            for (String id : wantIds) {
-                if (!tables.containsKey(id)) {
-                    missingIds.add(id);
-                    if (missingIds.size() >= 2) break;
+            if (TextUtils.isEmpty(sessionKey)) {
+                for (String id : wantIds) {
+                    if (!tables.containsKey(id)) {
+                        missingIds.add(id);
+                        if (missingIds.size() >= 2) break;
+                    }
                 }
             }
             final boolean need = !missingIds.isEmpty();
             final long reqStart = System.currentTimeMillis();
             final String wanted = TextUtils.join(",", missingIds);
-            if (need && wanted.equals(missingKey) && reqStart < missingUntil) return;
-            if (reqStart < retryAt || (reqStart < nextPollAt && !need)) return;
-            if (!need && !TextUtils.isEmpty(currentId)) {
+            if (!manual && need && wanted.equals(missingKey) && reqStart < missingUntil) return;
+            if (!manual && (reqStart < retryAt || (reqStart < nextPollAt && !need))) return;
+            if (TextUtils.isEmpty(sessionKey) && !need && !TextUtils.isEmpty(currentId)) {
                 missingIds.add(currentId);
             }
 
@@ -942,13 +963,90 @@ public class XingzhiHook {
                     JSONArray idsArr = new JSONArray();
                     for (String id : missingIds) idsArr.put(id);
                     req.put("ids", idsArr);
+                    req.put("local", true);
 
                     JSONObject answer = requestGateway("watch", req.toString(), missingIds, !missingIds.isEmpty(), checkProof, urgent, future);
                     if (n != rev || auth == null || detached) return;
 
                     long at = System.currentTimeMillis();
-                    nextPollAt = at + 1250L;
                     String state = answer.optString("state", "network");
+                    if ("ok".equals(state) && "local".equals(answer.optString("mode", ""))) {
+                        String respSid = answer.optString("sid", "");
+                        String sk = answer.optString("sessionKey", "");
+                        JSONArray rect = answer.optJSONArray("rect");
+                        if (!curAuth.sid.equals(respSid) || !sk.matches("^[0-9a-f]{64}$")
+                                || answer.optDouble("expiresIn", 0) <= 0 || rect == null || rect.length() != 4) {
+                            sMain.post(() -> reset("本场验证数据异常，请重新生成指令。"));
+                            return;
+                        }
+                        if (!TextUtils.isEmpty(sessionKey) && !sk.equals(sessionKey)) {
+                            sMain.post(() -> reset("本场密钥已更换，请重新生成并发送指令。"));
+                            return;
+                        }
+                        final boolean refreshing = !TextUtils.isEmpty(sessionKey);
+                        final float[] newRect = new float[]{
+                                (float) rect.getDouble(0),
+                                (float) rect.getDouble(1),
+                                (float) rect.getDouble(2),
+                                (float) rect.getDouble(3)
+                        };
+                        if (!refreshing) {
+                            tables.clear();
+                            regions.clear();
+                            following.clear();
+                            wantIds.clear();
+                            currentId = "";
+                            currentSince = 0L;
+                            sessionKey = sk;
+                            localMatched = false;
+                            mismatchFrames = 0;
+                            mismatchDuplicates = 0;
+                            verified = true;
+                            goodUntil = Long.MAX_VALUE;
+                        } else if (headCrop != null && (headCrop[0] != newRect[0] || headCrop[1] != newRect[1]
+                                || headCrop[2] != newRect[2] || headCrop[3] != newRect[3])) {
+                            lastOkAt = 0L;
+                            gapSince = 0L;
+                            lastSize = "";
+                            mismatchFrames = 0;
+                            mismatchDuplicates = 0;
+                            sMain.post(() -> {
+                                if (overlayView != null) overlayView.setAlpha(0f);
+                                uncover();
+                            });
+                        }
+                        headCrop = newRect;
+                        setRegion(headCrop);
+                        sMain.post(() -> {
+                            if (n != rev || detached) return;
+                            if (copyBtn != null) copyBtn.setVisibility(View.GONE);
+                            if (refreshPosBtn != null) refreshPosBtn.setVisibility(View.VISIBLE);
+                            if (refreshing) {
+                                if (diagTv != null) {
+                                    diagTv.setText("已获取主播当前的视频位置。");
+                                    diagTv.setVisibility(View.VISIBLE);
+                                }
+                            } else {
+                                say("本场已验证，正在本地还原。", true);
+                            }
+                            ensureVideoAttached();
+                        });
+                        return;
+                    }
+                    if (!TextUtils.isEmpty(sessionKey)) {
+                        if ("ended".equals(state) || "expired".equals(state) || "pending".equals(state)) {
+                            sMain.post(() -> reset("原场次验证已失效，请重新生成并发送指令。"));
+                            return;
+                        }
+                        sMain.post(() -> {
+                            if (!detached && diagTv != null) {
+                                diagTv.setText("更新位置失败，仍按原位置本地还原。");
+                                diagTv.setVisibility(View.VISIBLE);
+                            }
+                        });
+                        return;
+                    }
+                    nextPollAt = at + 1250L;
                     if ("pending".equals(state)) {
                         if (verified) {
                             sMain.post(() -> reset("该账号的指令已更新，请重新验证。"));
@@ -1275,13 +1373,35 @@ public class XingzhiHook {
         private void renderCaptured(Bitmap bmp) {
             try {
                 if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
-                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail, regions);
+                final String sk = sessionKey;
+                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail, regions, sk);
                 long now = System.currentTimeMillis();
                 if (now >= goodUntil) {
                     sMain.post(() -> pauseRestore("验证连接暂时中断，正在自动恢复。"));
                     return;
                 }
+                if (!TextUtils.isEmpty(sk)) {
+                    if ("key".equals(info.issue)) {
+                        if (mismatchFrames == 0 || now - mismatchLast > 1000L) {
+                            mismatchSince = now;
+                            mismatchFrames = 0;
+                            mismatchDuplicates = 0;
+                        }
+                        mismatchLast = now;
+                        mismatchFrames++;
+                        if (info.copies == 2) mismatchDuplicates++;
+                        if (localMatched && mismatchFrames >= 8
+                                && (now - mismatchSince) >= (mismatchDuplicates >= 4 ? 3200L : 6500L)) {
+                            sMain.post(() -> reset("场次标记已变化。请重新生成指令，并在本房间发送一条弹幕。"));
+                            return;
+                        }
+                    } else {
+                        mismatchFrames = 0;
+                        mismatchDuplicates = 0;
+                    }
+                }
                 if (info.issue == null) {
+                    if (!TextUtils.isEmpty(sk)) localMatched = true;
                     wantIds.clear();
                     recovered(now);
                     lastOkAt = now;
@@ -1319,7 +1439,7 @@ public class XingzhiHook {
                             setCollapsed(true);
                         }
                         updatePanelAppearance();
-                        setTitle("已还原");
+                        setTitle(!TextUtils.isEmpty(sessionKey) ? "本地还原" : "已还原");
                         if (!sizeStr.equals(lastSize)) {
                             lastSize = sizeStr;
                             say("只还原视频区域 · " + sizeStr, true);
@@ -1339,8 +1459,8 @@ public class XingzhiHook {
                         use169Fit = info.used169Fit;
                         sMain.post(this::positionOverlay);
                     }
-                    if (("missing".equals(info.issue) || "conflict".equals(info.issue)) && !polling) {
-                        sMain.post(this::maybePoll);
+                    if (TextUtils.isEmpty(sk) && ("missing".equals(info.issue) || "conflict".equals(info.issue)) && !polling) {
+                        sMain.post(() -> maybePoll(false));
                     }
                     if (gap(info.issue, now)) return;
                     lastSize = "";
@@ -1349,9 +1469,15 @@ public class XingzhiHook {
                         if (overlayView != null) overlayView.setAlpha(0f);
                         uncover();
                         setTitle("已验证");
-                        say("marker".equals(info.issue)
-                                ? "未读到同步条，请选高清或原画并保留完整视频。"
-                                : "正在同步视频…", false);
+                        if (!TextUtils.isEmpty(sessionKey) && "key".equals(info.issue)) {
+                            say("正在等待本场画面。若已换场，请关闭还原后重新生成并发送指令。", false);
+                        } else if (!TextUtils.isEmpty(sessionKey) && "marker".equals(info.issue)) {
+                            say("未读到同步条。请选高清或原画，若主播移动视频，请点「更新位置」。", false);
+                        } else {
+                            say("marker".equals(info.issue)
+                                    ? "未读到同步条，请选高清或原画并保留完整视频。"
+                                    : "正在同步视频…", false);
+                        }
                     });
                 }
             } finally {
@@ -1412,6 +1538,12 @@ public class XingzhiHook {
             lastReason = "";
             gapMasked = false;
             lastSize = "";
+            sessionKey = "";
+            localMatched = false;
+            mismatchSince = 0L;
+            mismatchLast = 0L;
+            mismatchFrames = 0;
+            mismatchDuplicates = 0;
         }
 
         private void detachVideoListener() {
@@ -1452,6 +1584,7 @@ public class XingzhiHook {
                 diagTv.setVisibility(View.GONE);
             }
             if (copyBtn != null) copyBtn.setVisibility(View.GONE);
+            if (refreshPosBtn != null) refreshPosBtn.setVisibility(View.GONE);
             if (lockBtn != null) lockBtn.setVisibility(View.GONE);
             if (startBtn != null) {
                 startBtn.setVisibility(View.VISIBLE);
@@ -1542,6 +1675,10 @@ public class XingzhiHook {
         final AtomicBoolean graceScheduled = new AtomicBoolean(false);
         final Object lock = new Object();
         final boolean initial = "status".equals(type);
+        String[] directEps = XingzhiScriptRuntime.get(null).endpoints;
+        if (directEps != null && directEps.length == 1) {
+            return postJson(type, directEps[0] + type, body, initial ? 5500 : 2800);
+        }
         final long nowMs = System.currentTimeMillis();
         final int first = (nowMs < sFailoverUntil || ("watch".equals(type) && (urgent || future) && nowMs < sPreferOriginUntil)) ? 1 : 0;
 
@@ -1695,6 +1832,20 @@ public class XingzhiHook {
             } else {
                 if ("ended".equals(state) || "expired".equals(state) || "pending".equals(state)) {
                     return obj;
+                }
+                if (obj.has("mode") || obj.has("sessionKey")) {
+                    if ("ok".equals(state)
+                            && "local".equals(obj.optString("mode", ""))
+                            && obj.optString("sid", "").matches("^[0-9a-f]{16}$")
+                            && obj.optString("sessionKey", "").matches("^[0-9a-f]{64}$")
+                            && obj.optDouble("expiresIn", 0) > 0) {
+                        JSONArray rect = obj.optJSONArray("rect");
+                        JSONArray frames = obj.optJSONArray("frames");
+                        if (rect != null && rect.length() == 4 && frames != null && frames.length() == 0) {
+                            return obj;
+                        }
+                    }
+                    return failed("DATA");
                 }
                 if ("ok".equals(state) && obj.optDouble("expiresIn", 0) > 0) {
                     JSONArray rect = obj.optJSONArray("rect");

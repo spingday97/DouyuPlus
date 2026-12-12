@@ -168,17 +168,23 @@ public class XingzhiRenderer {
         public final int width;
         public final int height;
         public final boolean used169Fit;
+        public final int copies;
 
         public DrawResult(String issue, String id, int width, int height) {
-            this(issue, id, width, height, false);
+            this(issue, id, width, height, false, 0);
         }
 
         public DrawResult(String issue, String id, int width, int height, boolean used169Fit) {
+            this(issue, id, width, height, used169Fit, 0);
+        }
+
+        public DrawResult(String issue, String id, int width, int height, boolean used169Fit, int copies) {
             this.issue = issue;
             this.id = id;
             this.width = width;
             this.height = height;
             this.used169Fit = used169Fit;
+            this.copies = copies;
         }
     }
 
@@ -187,6 +193,7 @@ public class XingzhiRenderer {
         String id;
         boolean fine;
         boolean detected;
+        int copies;
     }
 
     private static final class ProgramInfo {
@@ -339,7 +346,7 @@ public class XingzhiRenderer {
     }
 
     private ProbeOutcome probeMarker(float ax, float ay, float aw, float ah,
-                                     Map<String, byte[]> tables, Set<String> wantIds) {
+                                     Map<String, byte[]> tables, Set<String> wantIds, String sessionKey) {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
                 GLES30.GL_TEXTURE_2D, markerTex, 0);
@@ -360,17 +367,20 @@ public class XingzhiRenderer {
         markerBuf.rewind();
         markerBuf.get(rowBytes);
 
-        for (int idx = 0; idx < rowBytes.length; idx++) {
-            rowUnsigned[idx] = rowBytes[idx] & 0xFF;
-        }
-        XingzhiScriptRuntime.MarkerBridgeResult jsRes = jsMarkerEngine.run(rowUnsigned, tables, wantIds);
-        if (jsRes != null) {
-            ProbeOutcome out = new ProbeOutcome();
-            out.issue = jsRes.issue;
-            out.id = jsRes.id;
-            out.fine = jsRes.fine;
-            out.detected = jsRes.detected;
-            return out;
+        boolean localMode = (sessionKey != null && !sessionKey.isEmpty());
+        if (!localMode) {
+            for (int idx = 0; idx < rowBytes.length; idx++) {
+                rowUnsigned[idx] = rowBytes[idx] & 0xFF;
+            }
+            XingzhiScriptRuntime.MarkerBridgeResult jsRes = jsMarkerEngine.run(rowUnsigned, tables, wantIds);
+            if (jsRes != null) {
+                ProbeOutcome out = new ProbeOutcome();
+                out.issue = jsRes.issue;
+                out.id = jsRes.id;
+                out.fine = jsRes.fine;
+                out.detected = jsRes.detected;
+                return out;
+            }
         }
 
         wantIds.clear();
@@ -395,13 +405,14 @@ public class XingzhiRenderer {
             detected = true;
             String id = toHex(data);
             wantIds.add(id);
-            if (tables.containsKey(id)) {
+            if (localMode || tables.containsKey(id)) {
                 codes.add(data);
             }
         }
 
         ProbeOutcome out = new ProbeOutcome();
         out.detected = detected;
+        out.copies = codes.size();
         if (wantIds.size() > 1) {
             out.issue = "conflict";
         } else if (codes.isEmpty()) {
@@ -412,6 +423,24 @@ public class XingzhiRenderer {
             byte[] code = codes.get(0);
             out.fine = (code[0] & 0x80) != 0;
             out.id = toHex(code);
+            if (localMode && !tables.containsKey(out.id)) {
+                if (!XingzhiWeave.check(sessionKey, code)) {
+                    out.issue = "key";
+                    return out;
+                }
+                int nonce = ((code[0] & 0x7F) << 16) | ((code[1] & 0xFF) << 8) | (code[2] & 0xFF);
+                byte[] inv = XingzhiWeave.inverseMap(sessionKey, nonce, out.fine);
+                if (tables.size() >= 4) {
+                    synchronized (tables) {
+                        java.util.Iterator<String> it = tables.keySet().iterator();
+                        if (it.hasNext()) {
+                            it.next();
+                            it.remove();
+                        }
+                    }
+                }
+                tables.put(out.id, inv);
+            }
         }
         return out;
     }
@@ -429,6 +458,12 @@ public class XingzhiRenderer {
     public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,
                            Map<String, byte[]> tables, Set<String> wantIds, boolean preserve,
                            Map<String, float[]> regions) {
+        return draw(source, cropX, cropY, cropW, cropH, tables, wantIds, preserve, regions, null);
+    }
+
+    public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,
+                           Map<String, byte[]> tables, Set<String> wantIds, boolean preserve,
+                           Map<String, float[]> regions, String sessionKey) {
         if (!initialized || source == null || source.isRecycled()) {
             return new DrawResult("error", null, 0, 0);
         }
@@ -456,7 +491,7 @@ public class XingzhiRenderer {
             }
 
             boolean used169Fit = false;
-            ProbeOutcome probe = probeMarker(ax, ay, aw, ah, tables, wantIds);
+            ProbeOutcome probe = probeMarker(ax, ay, aw, ah, tables, wantIds, sessionKey);
             if ("marker".equals(probe.issue)) {
                 float ratio = (float) bw / bh;
                 float target = 16f / 9f;
@@ -473,7 +508,7 @@ public class XingzhiRenderer {
                     float fay = (fy + cropY * fh) * bh;
                     float faw = (cropW * fw) * bw;
                     float fah = (cropH * fh) * bh;
-                    ProbeOutcome alt = probeMarker(fax, fay, faw, fah, tables, wantIds);
+                    ProbeOutcome alt = probeMarker(fax, fay, faw, fah, tables, wantIds, sessionKey);
                     if (alt.issue == null || alt.detected) {
                         probe = alt;
                         ax = fax; ay = fay; aw = faw; ah = fah;
@@ -497,7 +532,7 @@ public class XingzhiRenderer {
             }
             if (probe.issue != null) {
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-                return new DrawResult(probe.issue, null, outW, outH, used169Fit);
+                return new DrawResult(probe.issue, null, outW, outH, used169Fit, probe.copies);
             }
             String id = probe.id;
             boolean fine = probe.fine;
@@ -546,7 +581,7 @@ public class XingzhiRenderer {
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
 
             EGL14.eglSwapBuffers(eglDisplay, eglSurface);
-            return new DrawResult(null, id, outW, outH, used169Fit);
+            return new DrawResult(null, id, outW, outH, used169Fit, probe.copies);
         } catch (Throwable t) {
             Log.w(TAG, "draw error", t);
             return new DrawResult("error", null, 0, 0);
