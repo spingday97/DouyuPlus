@@ -87,11 +87,11 @@ public class XingzhiRenderer {
             + "  int inv=m.a+(k==1?1:(k==2?-1:0));\n"
             + "  vec3 c=permute(sampleFrame(at),inv);\n"
             + "  if(filterEdge&&adjust.z>0.){\n"
-            + "    float deep=min(guard+1.6,0.4*min(tile.x,tile.y));\n"
+            + "    float deep=min(guard+1.8,0.42*min(tile.x,tile.y));\n"
             + "    vec3 inner=permute(sampleFrame(base+clamp(q*tile,vec2(deep),tile-deep)),inv);\n"
-            + "    float flatRegion=1.-smoothstep(.018,.075,contrast(c,inner));\n"
-            + "    float dark=1.-smoothstep(.12,.55,dot(c,luma));\n"
-            + "    c=mix(c,inner,flatRegion*adjust.z*(.35+.4*dark));\n"
+            + "    float flatRegion=1.-smoothstep(.022,.085,contrast(c,inner));\n"
+            + "    float dark=1.-smoothstep(.15,.55,dot(c,luma));\n"
+            + "    c=mix(c,inner,flatRegion*adjust.z*(.42+.45*dark));\n"
             + "  }\n"
             + "  return c;\n"
             + "}\n"
@@ -123,7 +123,7 @@ public class XingzhiRenderer {
             + "  vec2 d=min(q,1.-q)*tile;\n"
             + "  float gap=min(d.x,d.y);\n"
             + "  float extra=smoothstep(.6,1.,adjust.y);\n"
-            + "  float g=min(2.5+extra*.65,0.24*min(tile.x,tile.y));\n"
+            + "  float g=min(2.8+extra*1.1,0.28*min(tile.x,tile.y));\n"
             + "  if(gap>=g||max(adjust.y,adjust.z)==0.){\n"
             + "    vec3 c=restoreTile(block,q,tile,0.,false);\n"
             + "    if(adjust.x>0.&&gap>max(2.5,g))c=sharpenTile(block,q,tile,c);\n"
@@ -147,10 +147,11 @@ public class XingzhiRenderer {
             + "    if(blend.x>0.)row=mix(row,restoreTile(adj,1.-q,tile,g,true),blend.x);\n"
             + "    c=mix(c,row,blend.y);\n"
             + "  }\n"
-            + "  vec3 nearEdge=restoreTile(block,q,tile,min(g,1.05),false);\n"
+            + "  vec3 nearEdge=restoreTile(block,q,tile,min(g,1.45),false);\n"
             + "  vec3 diff=nearEdge-c;\n"
             + "  float dy=dot(diff,luma);\n"
-            + "  float stroke=max(smoothstep(.075,.18,delta),smoothstep(.23,.34,abs(dy)));\n"
+            + "  float flatMask=smoothstep(.035,.12,delta);\n"
+            + "  float stroke=max(smoothstep(.075,.18,delta),smoothstep(.28,.42,abs(dy))*flatMask);\n"
             + "  float tint=adjust.z*(1.-smoothstep(.04,.16,delta))*smoothstep(.02,.12,peak(abs(diff-dy)));\n"
             + "  nearEdge-=tint*(diff-dy);\n"
             + "  c=mix(c,nearEdge,stroke*(preserve>0. ? .96 : .78)*(1.-extra*.22));\n"
@@ -571,7 +572,7 @@ public class XingzhiRenderer {
             if (displayProg.uSplit >= 0) GLES30.glUniform1f(displayProg.uSplit, 0f);
             if (displayProg.uInset >= 0) GLES30.glUniform1f(displayProg.uInset, activeInset);
             if (displayProg.uAdjust >= 0) {
-                GLES30.glUniform3f(displayProg.uAdjust, 0f, preserve ? 0.6f : 0.9f, preserve ? 0.3f : 0.5f);
+                GLES30.glUniform3f(displayProg.uAdjust, 0f, preserve ? 0.72f : 1.0f, preserve ? 0.45f : 0.75f);
             }
             if (displayProg.uPreserve >= 0) GLES30.glUniform1f(displayProg.uPreserve, preserve ? 1f : 0f);
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);

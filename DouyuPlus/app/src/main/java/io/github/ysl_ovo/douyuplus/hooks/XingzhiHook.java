@@ -1311,15 +1311,13 @@ public class XingzhiHook {
 
             int targetW = vw;
             int targetH = vh;
-            // 按裁剪比例自适应抓取分辨率（1280..1920），兼顾低功耗与瓦片边缘清晰度
-            int desiredW = Math.min(1920, Math.max(1280, Math.round(960f / Math.max(0.25f, cropW))));
+            // 直接按原画 1080p 抓取，避免 1.5x 非整数双线性缩放把瓦片反相接缝糊宽产生白线
             if (vw >= vh) {
-                targetW = desiredW;
-                targetH = Math.max(1, Math.round((float) desiredW * vh / vw));
+                targetW = 1920;
+                targetH = Math.max(1, Math.round(1920f * vh / vw));
             } else {
-                int desiredH = Math.min(1080, Math.max(720, Math.round(540f / Math.max(0.25f, cropH))));
-                targetH = desiredH;
-                targetW = Math.max(1, Math.round((float) desiredH * vw / vh));
+                targetH = 1080;
+                targetW = Math.max(1, Math.round(1080f * vw / vh));
             }
             if (captureBitmap == null || captureBitmap.isRecycled()
                     || captureBitmap.getWidth() != targetW || captureBitmap.getHeight() != targetH) {
