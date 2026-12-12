@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.SurfaceTexture;
@@ -152,6 +153,22 @@ public class XingzhiHook {
                 }
             });
 
+            XposedHelpers.findAndHookMethod(Activity.class, "onConfigurationChanged", Configuration.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Activity act = (Activity) param.thisObject;
+                    if (sSession != null && sSession.isFor(act)) {
+                        sMain.post(() -> sSession.onOrientationChanged());
+                        sMain.postDelayed(() -> {
+                            if (sSession != null && sSession.isFor(act)) sSession.onOrientationChanged();
+                        }, 180);
+                        sMain.postDelayed(() -> {
+                            if (sSession != null && sSession.isFor(act)) sSession.onOrientationChanged();
+                        }, 500);
+                    }
+                }
+            });
+
             XposedHelpers.findAndHookMethod(Activity.class, "onDestroy", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -282,9 +299,7 @@ public class XingzhiHook {
 
         private volatile float cropX = 0f, cropY = 0f, cropW = 0f, cropH = 0f;
         private volatile boolean hasCrop = false;
-        private volatile boolean use169Fit = true;
-        private volatile int markerMissStreak = 0;
-        private volatile int lastFitW = 0, lastFitH = 0;
+        private volatile boolean use169Fit = false;
         private volatile float[] headCrop = null;
         private volatile String currentId = "";
         private volatile boolean verified = false;
@@ -337,8 +352,11 @@ public class XingzhiHook {
                     return;
                 }
                 if (auth != null && hasCrop && System.currentTimeMillis() < goodUntil
-                        && trackedVideoView != null && overlayView != null && renderer.isInitialized()) {
-                    captureAndDraw();
+                        && trackedVideoView != null && overlayView != null) {
+                    positionOverlay();
+                    if (renderer.isInitialized()) {
+                        captureAndDraw();
+                    }
                 }
                 sMain.postDelayed(this, 33);
             }
@@ -356,6 +374,19 @@ public class XingzhiHook {
 
         boolean isFor(Activity act) {
             return act != null && act == actRef.get();
+        }
+
+        void onOrientationChanged() {
+            if (detached) return;
+            if (panelRoot != null) {
+                panelRoot.setTranslationX(0f);
+                panelRoot.setTranslationY(0f);
+                panelRoot.bringToFront();
+            }
+            updatePanelAppearance();
+            if (hasCrop && System.currentTimeMillis() < goodUntil) {
+                ensureVideoAttached();
+            }
         }
 
         void pauseCapture() {
@@ -867,7 +898,14 @@ public class XingzhiHook {
                 say("已验证，等待播放器画面…", false);
                 return;
             }
-            if (v != trackedVideoView) {
+            ViewGroup wantContainer = (v.getParent() instanceof FrameLayout)
+                    ? (FrameLayout) v.getParent()
+                    : (ViewGroup) act.findViewById(android.R.id.content);
+            boolean needReattach = (v != trackedVideoView)
+                    || overlayView == null
+                    || !overlayView.isAttachedToWindow()
+                    || overlayView.getParent() != wantContainer;
+            if (needReattach) {
                 detachVideoListener();
                 trackedVideoView = v;
                 videoLayoutListener = (view, l, t, r, b, ol, ot, or, ob) -> positionOverlay();
@@ -891,7 +929,12 @@ public class XingzhiHook {
                 }
 
                 @Override
-                public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
+                public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+                    if (width > 0 && height > 0) {
+                        surface.setDefaultBufferSize(width, height);
+                        glHandler.post(() -> renderer.updateSurface(surface));
+                    }
+                }
 
                 @Override
                 public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
@@ -907,7 +950,14 @@ public class XingzhiHook {
                     ? (FrameLayout) videoView.getParent()
                     : (ViewGroup) act.findViewById(android.R.id.content);
             if (container != null) {
-                container.addView(overlayView, new FrameLayout.LayoutParams(1, 1));
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.LEFT);
+                int idx = (videoView.getParent() == container) ? container.indexOfChild(videoView) + 1 : -1;
+                if (idx >= 0 && idx <= container.getChildCount()) {
+                    container.addView(overlayView, idx, lp);
+                } else {
+                    container.addView(overlayView, lp);
+                }
+                positionOverlay();
             }
         }
 
@@ -925,12 +975,6 @@ public class XingzhiHook {
             trackedVideoView.getLocationInWindow(vLoc);
             parent.getLocationInWindow(pLoc);
 
-            if (vw != lastFitW || vh != lastFitH) {
-                lastFitW = vw;
-                lastFitH = vh;
-                use169Fit = true;
-                markerMissStreak = 0;
-            }
             float[] ec = effectiveCrop(vw, vh);
             int left = (vLoc[0] - pLoc[0]) + Math.round(ec[0] * vw);
             int top = (vLoc[1] - pLoc[1]) + Math.round(ec[1] * vh);
@@ -940,7 +984,15 @@ public class XingzhiHook {
             ViewGroup.LayoutParams rawLp = overlayView.getLayoutParams();
             if (rawLp instanceof ViewGroup.MarginLayoutParams) {
                 ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) rawLp;
-                if (lp.leftMargin != left || lp.topMargin != top || lp.width != w || lp.height != h) {
+                boolean gravityFix = false;
+                if (lp instanceof FrameLayout.LayoutParams) {
+                    FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) lp;
+                    if (flp.gravity != (Gravity.TOP | Gravity.LEFT)) {
+                        flp.gravity = Gravity.TOP | Gravity.LEFT;
+                        gravityFix = true;
+                    }
+                }
+                if (gravityFix || lp.leftMargin != left || lp.topMargin != top || lp.width != w || lp.height != h) {
                     lp.leftMargin = left;
                     lp.topMargin = top;
                     lp.width = w;
@@ -1016,13 +1068,15 @@ public class XingzhiHook {
             try {
                 if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
                 wantIds.clear();
-                float[] ec = effectiveCrop(bmp.getWidth(), bmp.getHeight());
-                XingzhiRenderer.DrawResult info = renderer.draw(bmp, ec[0], ec[1], ec[2], ec[3], tables, wantIds, preserveDetail);
+                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail);
                 long now = System.currentTimeMillis();
                 if (info.issue == null) {
                     wantIds.clear();
-                    markerMissStreak = 0;
                     lastOkAt = now;
+                    if (use169Fit != info.used169Fit) {
+                        use169Fit = info.used169Fit;
+                        sMain.post(this::positionOverlay);
+                    }
                     if (info.id != null && !info.id.equals(currentId)) {
                         currentId = info.id;
                         float[] r = regions.get(currentId);
@@ -1050,12 +1104,9 @@ public class XingzhiHook {
                     if ("marker".equals(info.issue)) {
                         currentId = "";
                         if (headCrop != null) setRegion(headCrop);
-                        float ratio = (float) bmp.getWidth() / Math.max(1, bmp.getHeight());
-                        if (Math.abs(ratio - (16f / 9f)) > 0.03f && ++markerMissStreak >= 4) {
-                            markerMissStreak = 0;
-                            use169Fit = !use169Fit;
-                            sMain.post(this::positionOverlay);
-                        }
+                    } else if (use169Fit != info.used169Fit) {
+                        use169Fit = info.used169Fit;
+                        sMain.post(this::positionOverlay);
                     }
                     if ("missing".equals(info.issue) && now >= retryAt && !polling) {
                         sMain.post(this::maybePoll);
@@ -1088,6 +1139,12 @@ public class XingzhiHook {
                 if (v == null || v.getVisibility() != View.VISIBLE) continue;
                 if (OVERLAY_TAG.equals(v.getTag())) continue;
                 if (v instanceof SurfaceView || v instanceof TextureView) {
+                    if (!v.isShown()) continue;
+                    if (v instanceof SurfaceView) {
+                        SurfaceView sv = (SurfaceView) v;
+                        Surface sf = sv.getHolder() != null ? sv.getHolder().getSurface() : null;
+                        if (sf == null || !sf.isValid()) continue;
+                    }
                     int w = v.getWidth();
                     int h = v.getHeight();
                     if (w > 240 && h > 135 && w * h > bestArea) {

@@ -128,13 +128,26 @@ public class XingzhiRenderer {
         public final String id;
         public final int width;
         public final int height;
+        public final boolean used169Fit;
 
         public DrawResult(String issue, String id, int width, int height) {
+            this(issue, id, width, height, false);
+        }
+
+        public DrawResult(String issue, String id, int width, int height, boolean used169Fit) {
             this.issue = issue;
             this.id = id;
             this.width = width;
             this.height = height;
+            this.used169Fit = used169Fit;
         }
+    }
+
+    private static final class ProbeOutcome {
+        String issue;
+        String id;
+        boolean fine;
+        boolean detected;
     }
 
     private static final class ProgramInfo {
@@ -149,6 +162,7 @@ public class XingzhiRenderer {
     private EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;
     private EGLContext eglContext = EGL14.EGL_NO_CONTEXT;
     private EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;
+    private EGLConfig eglConfig = null;
     private boolean initialized = false;
 
     private ProgramInfo sampleProg;
@@ -190,7 +204,8 @@ public class XingzhiRenderer {
                     EGL14.EGL_CONTEXT_CLIENT_VERSION, 3,
                     EGL14.EGL_NONE
             };
-            eglContext = EGL14.eglCreateContext(eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0);
+            eglConfig = configs[0];
+            eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0);
             if (eglContext == EGL14.EGL_NO_CONTEXT) return false;
 
             int[] surfAttribs = {EGL14.EGL_NONE};
@@ -236,6 +251,90 @@ public class XingzhiRenderer {
         return initialized;
     }
 
+    public void updateSurface(SurfaceTexture surfaceTexture) {
+        if (surfaceTexture == null) return;
+        if (!initialized || eglDisplay == EGL14.EGL_NO_DISPLAY || eglContext == EGL14.EGL_NO_CONTEXT || eglConfig == null) {
+            init(surfaceTexture);
+            return;
+        }
+        try {
+            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+            if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(eglDisplay, eglSurface);
+                eglSurface = EGL14.EGL_NO_SURFACE;
+        eglConfig = null;
+            }
+            int[] surfAttribs = {EGL14.EGL_NONE};
+            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surfaceTexture, surfAttribs, 0);
+            if (eglSurface == EGL14.EGL_NO_SURFACE || !EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                init(surfaceTexture);
+            }
+        } catch (Throwable t) {
+            init(surfaceTexture);
+        }
+    }
+
+    private ProbeOutcome probeMarker(float ax, float ay, float aw, float ah,
+                                     Map<String, byte[]> tables, Set<String> wantIds) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                GLES30.GL_TEXTURE_2D, markerTex, 0);
+        GLES30.glViewport(0, 0, 80, 1);
+        GLES30.glUseProgram(sampleProg.program);
+        GLES30.glUniform2f(sampleProg.uSize, 80f, 1f);
+        GLES30.glUniform4f(sampleProg.uArea, ax, ay, aw, ah);
+        GLES30.glUniform1f(sampleProg.uSplit, 0f);
+        GLES30.glUniform1f(sampleProg.uInset, 0f);
+        GLES30.glUniform1f(sampleProg.uPreserve, 0f);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+
+        markerBuf.rewind();
+        GLES30.glReadPixels(0, 0, 80, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, markerBuf);
+        markerBuf.rewind();
+        markerBuf.get(rowBytes);
+
+        List<byte[]> codes = new ArrayList<>(2);
+        boolean detected = false;
+        for (int half = 0; half < 2; half++) {
+            byte[] data = new byte[5];
+            int hi = 0, lo = 0;
+            boolean clear = true;
+            for (int i = 0; i < 40; i++) {
+                int j = (half * 40 + i) * 4;
+                int avg = ((rowBytes[j] & 0xFF) + (rowBytes[j + 1] & 0xFF) + (rowBytes[j + 2] & 0xFF)) / 3;
+                if (avg > 84 && avg < 171) clear = false;
+                if (avg >= 128) {
+                    data[i >> 3] |= (byte) (128 >> (i % 8));
+                    hi++;
+                } else {
+                    lo++;
+                }
+            }
+            if (!clear || hi == 0 || lo == 0) continue;
+            detected = true;
+            String id = toHex(data);
+            wantIds.add(id);
+            if (tables.containsKey(id)) {
+                codes.add(data);
+            }
+        }
+
+        ProbeOutcome out = new ProbeOutcome();
+        out.detected = detected;
+        if (codes.isEmpty()) {
+            out.issue = detected ? "missing" : "marker";
+        } else if (codes.size() == 2 && !Arrays.equals(codes.get(0), codes.get(1))) {
+            out.issue = "marker";
+        } else {
+            byte[] code = codes.get(0);
+            out.fine = (code[0] & 0x80) != 0;
+            out.id = toHex(code);
+        }
+        return out;
+    }
+
     public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,
                            Map<String, byte[]> tables, Set<String> wantIds) {
         return draw(source, cropX, cropY, cropW, cropH, tables, wantIds, true);
@@ -263,74 +362,46 @@ public class XingzhiRenderer {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
             GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0);
 
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
-            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
-                    GLES30.GL_TEXTURE_2D, markerTex, 0);
-            GLES30.glViewport(0, 0, 80, 1);
-            GLES30.glUseProgram(sampleProg.program);
-            GLES30.glUniform2f(sampleProg.uSize, 80f, 1f);
-            GLES30.glUniform4f(sampleProg.uArea, ax, ay, aw, ah);
-            GLES30.glUniform1f(sampleProg.uSplit, 0f);
-            GLES30.glUniform1f(sampleProg.uInset, 0f);
-            GLES30.glUniform1f(sampleProg.uPreserve, 0f);
-            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
-
-            markerBuf.rewind();
-            GLES30.glReadPixels(0, 0, 80, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, markerBuf);
-            markerBuf.rewind();
-            markerBuf.get(rowBytes);
-
-            List<byte[]> codes = new ArrayList<>(2);
-            boolean detected = false;
-            for (int half = 0; half < 2; half++) {
-                byte[] data = new byte[5];
-                int hi = 0, lo = 0;
-                boolean clear = true;
-                for (int i = 0; i < 40; i++) {
-                    int j = (half * 40 + i) * 4;
-                    int avg = ((rowBytes[j] & 0xFF) + (rowBytes[j + 1] & 0xFF) + (rowBytes[j + 2] & 0xFF)) / 3;
-                    if (avg > 84 && avg < 171) clear = false;
-                    if (avg >= 128) {
-                        data[i >> 3] |= (byte) (128 >> (i % 8));
-                        hi++;
+            boolean used169Fit = false;
+            ProbeOutcome probe = probeMarker(ax, ay, aw, ah, tables, wantIds);
+            if ("marker".equals(probe.issue)) {
+                float ratio = (float) bw / bh;
+                float target = 16f / 9f;
+                if (Math.abs(ratio - target) > 0.03f) {
+                    float fx = 0f, fy = 0f, fw = 1f, fh = 1f;
+                    if (ratio > target) {
+                        fw = target / ratio;
+                        fx = (1f - fw) * 0.5f;
                     } else {
-                        lo++;
+                        fh = ratio / target;
+                        fy = (1f - fh) * 0.5f;
                     }
-                }
-                if (!clear || hi == 0 || lo == 0) continue;
-                detected = true;
-                String id = toHex(data);
-                wantIds.add(id);
-                if (tables.containsKey(id)) {
-                    codes.add(data);
+                    float fax = (fx + cropX * fw) * bw;
+                    float fay = (fy + cropY * fh) * bh;
+                    float faw = (cropW * fw) * bw;
+                    float fah = (cropH * fh) * bh;
+                    ProbeOutcome alt = probeMarker(fax, fay, faw, fah, tables, wantIds);
+                    if (alt.issue == null || alt.detected) {
+                        probe = alt;
+                        ax = fax; ay = fay; aw = faw; ah = fah;
+                        used169Fit = true;
+                    }
                 }
             }
 
             int outW = Math.round(aw);
             int outH = Math.round(ah);
-            String id = null;
-            boolean fine = false;
-            String transientIssue = null;
-            if (codes.isEmpty()) {
-                transientIssue = detected ? "missing" : "marker";
-            } else if (codes.size() == 2 && !Arrays.equals(codes.get(0), codes.get(1))) {
-                transientIssue = "marker";
-            } else {
-                byte[] code = codes.get(0);
-                fine = (code[0] & 0x80) != 0;
-                id = toHex(code);
-            }
+            String id = probe.id;
+            boolean fine = probe.fine;
+            String transientIssue = probe.issue;
             if (transientIssue != null) {
-                // 1.5秒内遇到单帧同步条噪声或切表过渡时，沿用上一有效表继续渲染，避免频繁闪烁花屏
                 if (lastValidId != null && tables.containsKey(lastValidId)
                         && System.currentTimeMillis() - lastValidAt < 1500L) {
                     id = lastValidId;
                     fine = lastValidFine;
                 } else {
                     GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-                    return new DrawResult(transientIssue, null, outW, outH);
+                    return new DrawResult(transientIssue, null, outW, outH, used169Fit);
                 }
             } else {
                 lastValidId = id;
@@ -379,7 +450,7 @@ public class XingzhiRenderer {
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
 
             EGL14.eglSwapBuffers(eglDisplay, eglSurface);
-            return new DrawResult(null, id, outW, outH);
+            return new DrawResult(null, id, outW, outH, used169Fit);
         } catch (Throwable t) {
             Log.w(TAG, "draw error", t);
             return new DrawResult("error", null, 0, 0);
