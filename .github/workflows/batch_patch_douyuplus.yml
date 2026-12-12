@@ -1,0 +1,641 @@
+name: Batch Patch DouyuPlus
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upgrade Xingzhi to 2.0.5
+        run: |
+          python3 - << 'PYEOF'
+          import os
+
+          def replace_exact(path, old, new):
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read()
+              if old not in text:
+                  raise AssertionError("ANCHOR NOT FOUND in " + path + ": " + repr(old[:100]))
+              text = text.replace(old, new, 1)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text)
+
+          base = "DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks"
+
+          # 1. XingzhiRenderer.java: 2.0.5 shader
+          r_path = os.path.join(base, "XingzhiRenderer.java")
+          replace_exact(
+              r_path,
+              " * OpenGL ES 3.0 实时画面还原渲染器（1:1 移植自星织 2.0.2 WebGL 2 Shader）。",
+              " * OpenGL ES 3.0 实时画面还原渲染器（1:1 移植自星织 2.0.5 WebGL 2 Shader）。",
+          )
+          replace_exact(
+              r_path,
+              '            + "uniform float split, inset;\\n"',
+              '            + "uniform float split, inset, preserve;\\n"',
+          )
+          replace_exact(
+              r_path,
+              '    private static final String DISPLAY_PASS =\n'
+              '            "void main(){\\n"\n'
+              '            + "  vec2 uv=gl_FragCoord.xy/size;\\n"\n'
+              '            + "  uv.y=1.-uv.y;\\n"\n'
+              '            + "  if(uv.x<split){\\n"\n'
+              '            + "    pixel=vec4(sampleFrame(area.xy+uv*area.zw),1.);\\n"\n'
+              '            + "    return;\\n"\n'
+              '            + "  }\\n"\n'
+              '            + "  vec2 grid=vec2(textureSize(layoutMap,0));\\n"\n'
+              '            + "  vec2 p=uv*grid;\\n"\n'
+              '            + "  ivec4 m=cell(floor(p));\\n"\n'
+              '            + "  vec2 q=fract(p);\\n"\n'
+              '            + "  if((m.b&4)!=0) q.y=1.-q.y;\\n"\n'
+              '            + "  if((m.b&2)!=0) q.x=1.-q.x;\\n"\n'
+              '            + "  if((m.b&1)!=0) q=q.yx;\\n"\n'
+              '            + "  vec2 tile=area.zw*vec2(1.,44./45.)/grid;\\n"\n'
+              '            + "  vec2 base=area.xy+vec2(0.,area.w/45.)+vec2(m.xy)*tile;\\n"\n'
+              '            + "  vec2 guard=min(vec2(inset),tile*0.25);\\n"\n'
+              '            + "  vec2 lo=base+guard;\\n"\n'
+              '            + "  vec2 hi=base+tile-guard;\\n"\n'
+              '            + "  vec2 sp=clamp(base+q*tile,lo,hi)-0.5;\\n"\n'
+              '            + "  vec2 sf=fract(sp);\\n"\n'
+              '            + "  vec2 i0=clamp(floor(sp),lo,hi);\\n"\n'
+              '            + "  vec2 i1=clamp(i0+1.0,lo,hi);\\n"\n'
+              '            + "  vec3 c=mix(mix(sampleFrame(vec2(i0.x,i0.y)),sampleFrame(vec2(i1.x,i0.y)),sf.x),mix(sampleFrame(vec2(i0.x,i1.y)),sampleFrame(vec2(i1.x,i1.y)),sf.x),sf.y);\\n"\n'
+              '            + "  int k=m.a%6;\\n"\n'
+              '            + "  int inv=m.a+(k==1?1:(k==2?-1:0));\\n"\n'
+              '            + "  pixel=vec4(permute(c,inv),1.);\\n"\n'
+              '            + "}\\n";',
+              '    private static final String DISPLAY_PASS =\n'
+              '            "vec3 restoreTile(vec2 block,vec2 q,vec2 tile,float guard){\\n"\n'
+              '            + "  ivec4 m=cell(block);\\n"\n'
+              '            + "  if((m.b&4)!=0) q.y=1.-q.y;\\n"\n'
+              '            + "  if((m.b&2)!=0) q.x=1.-q.x;\\n"\n'
+              '            + "  if((m.b&1)!=0) q=q.yx;\\n"\n'
+              '            + "  vec2 base=area.xy+vec2(0.,area.w/45.)+vec2(m.xy)*tile;\\n"\n'
+              '            + "  vec3 c=sampleFrame(base+clamp(q*tile,vec2(guard),tile-guard));\\n"\n'
+              '            + "  int k=m.a%6;\\n"\n'
+              '            + "  int inv=m.a+(k==1?1:(k==2?-1:0));\\n"\n'
+              '            + "  return permute(c,inv);\\n"\n'
+              '            + "}\\n"\n'
+              '            + "float contrast(vec3 a,vec3 b){\\n"\n'
+              '            + "  return abs(dot(a-b,vec3(0.2126,0.7152,0.0722)));\\n"\n'
+              '            + "}\\n"\n'
+              '            + "void main(){\\n"\n'
+              '            + "  vec2 uv=gl_FragCoord.xy/size;\\n"\n'
+              '            + "  uv.y=1.-uv.y;\\n"\n'
+              '            + "  if(uv.x<split){\\n"\n'
+              '            + "    pixel=vec4(sampleFrame(area.xy+uv*area.zw),1.);\\n"\n'
+              '            + "    return;\\n"\n'
+              '            + "  }\\n"\n'
+              '            + "  vec2 grid=vec2(textureSize(layoutMap,0));\\n"\n'
+              '            + "  vec2 p=uv*grid;\\n"\n'
+              '            + "  vec2 block=floor(p);\\n"\n'
+              '            + "  vec2 q=fract(p);\\n"\n'
+              '            + "  vec2 tile=area.zw*vec2(1.,44./45.)/grid;\\n"\n'
+              '            + "  float g=min(inset,0.24*min(tile.x,tile.y));\\n"\n'
+              '            + "  vec3 c=restoreTile(block,q,tile,g);\\n"\n'
+              '            + "  vec2 d=min(q,1.-q)*tile;\\n"\n'
+              '            + "  if(g>0. && min(d.x,d.y)<g){\\n"\n'
+              '            + "    vec2 adj=clamp(block+sign(q-0.5),vec2(0.),grid-1.);\\n"\n'
+              '            + "    vec2 blend=0.5*max(vec2(0.),1.-d/g)*abs(adj-block);\\n"\n'
+              '            + "    vec3 inside=c;\\n"\n'
+              '            + "    float delta=0.;\\n"\n'
+              '            + "    if(blend.x>0.){\\n"\n'
+              '            + "      vec3 right=restoreTile(vec2(adj.x,block.y),vec2(1.-q.x,q.y),tile,g);\\n"\n'
+              '            + "      delta=contrast(inside,right);\\n"\n'
+              '            + "      c=mix(c,right,blend.x);\\n"\n'
+              '            + "    }\\n"\n'
+              '            + "    if(blend.y>0.){\\n"\n'
+              '            + "      vec3 row=restoreTile(vec2(block.x,adj.y),vec2(q.x,1.-q.y),tile,g);\\n"\n'
+              '            + "      delta=max(delta,contrast(inside,row));\\n"\n'
+              '            + "      if(blend.x>0.) row=mix(row,restoreTile(adj,1.-q,tile,g),blend.x);\\n"\n'
+              '            + "      c=mix(c,row,blend.y);\\n"\n'
+              '            + "    }\\n"\n'
+              '            + "    if(preserve>0.){\\n"\n'
+              '            + "      vec3 nearEdge=restoreTile(block,q,tile,min(g,1.05));\\n"\n'
+              '            + "      float weight=max(smoothstep(0.055,0.18,delta),smoothstep(0.11,0.28,contrast(nearEdge,c)));\\n"\n'
+              '            + "      c=mix(c,nearEdge,0.96*weight);\\n"\n'
+              '            + "    }\\n"\n'
+              '            + "  }\\n"\n'
+              '            + "  pixel=vec4(c,1.);\\n"\n'
+              '            + "}\\n";',
+          )
+          replace_exact(
+              r_path,
+              "        int uSplit;\n        int uInset;\n    }",
+              "        int uSplit;\n        int uInset;\n        int uPreserve;\n    }",
+          )
+          replace_exact(
+              r_path,
+              "    public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,\n                           Map<String, byte[]> tables, Set<String> wantIds) {",
+              "    public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,\n                           Map<String, byte[]> tables, Set<String> wantIds) {\n        return draw(source, cropX, cropY, cropW, cropH, tables, wantIds, true);\n    }\n\n    public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,\n                           Map<String, byte[]> tables, Set<String> wantIds, boolean preserve) {",
+          )
+          replace_exact(
+              r_path,
+              "            GLES30.glUniform1f(sampleProg.uSplit, 0f);\n            GLES30.glUniform1f(sampleProg.uInset, 0f);",
+              "            GLES30.glUniform1f(sampleProg.uSplit, 0f);\n            GLES30.glUniform1f(sampleProg.uInset, 0f);\n            GLES30.glUniform1f(sampleProg.uPreserve, 0f);",
+          )
+          replace_exact(
+              r_path,
+              "            GLES30.glUniform1f(displayProg.uSplit, 0f);\n            GLES30.glUniform1f(displayProg.uInset, 2.0f);",
+              "            GLES30.glUniform1f(displayProg.uSplit, 0f);\n            GLES30.glUniform1f(displayProg.uInset, 2.5f);\n            GLES30.glUniform1f(displayProg.uPreserve, preserve ? 1f : 0f);",
+          )
+          replace_exact(
+              r_path,
+              '        info.uSplit = GLES30.glGetUniformLocation(prog, "split");\n        info.uInset = GLES30.glGetUniformLocation(prog, "inset");',
+              '        info.uSplit = GLES30.glGetUniformLocation(prog, "split");\n        info.uInset = GLES30.glGetUniformLocation(prog, "inset");\n        info.uPreserve = GLES30.glGetUniformLocation(prog, "preserve");',
+          )
+
+          # 2. XingzhiHook.java: 2.0.5 protocol upgrades
+          xz_path = os.path.join(base, "XingzhiHook.java")
+          replace_exact(
+              xz_path,
+              "import java.util.concurrent.ExecutorService;\nimport java.util.concurrent.Executors;",
+              "import java.util.concurrent.CountDownLatch;\nimport java.util.concurrent.ExecutorService;\nimport java.util.concurrent.Executors;\nimport java.util.concurrent.TimeUnit;\nimport java.util.concurrent.atomic.AtomicBoolean;\nimport java.util.concurrent.atomic.AtomicReference;",
+          )
+          replace_exact(
+              xz_path,
+              "    private static final ExecutorService sNetPool = Executors.newSingleThreadExecutor();",
+              "    private static final ExecutorService sNetPool = Executors.newSingleThreadExecutor();\n    private static final ExecutorService sGatePool = Executors.newCachedThreadPool();",
+          )
+          replace_exact(
+              xz_path,
+              "        private Button lockBtn;\n        private TextView stateTv;",
+              "        private Button lockBtn;\n        private Button sharpnessBtn;\n        private TextView stateTv;\n        private volatile boolean preserveDetail = true;",
+          )
+          replace_exact(
+              xz_path,
+              "        private volatile boolean use169Fit = true;\n        private volatile int markerMissStreak = 0;\n        private volatile int lastFitW = 0, lastFitH = 0;\n\n        private final Set<String> wantIds = Collections.newSetFromMap(new ConcurrentHashMap<>());\n        private final Map<String, byte[]> tables = Collections.synchronizedMap(\n                new LinkedHashMap<String, byte[]>(16, 0.75f, false) {\n                    @Override\n                    protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {\n                        return size() > 9;\n                    }\n                });",
+              "        private volatile boolean use169Fit = true;\n        private volatile int markerMissStreak = 0;\n        private volatile int lastFitW = 0, lastFitH = 0;\n        private volatile float[] headCrop = null;\n        private volatile String currentId = \"\";\n        private volatile boolean verified = false;\n        private volatile long waitingSince = 0L;\n        private volatile int failures = 0;\n        private volatile int attempts = 0;\n        private volatile long retryAt = 0L;\n        private volatile int fastRetry = 0;\n\n        private final Set<String> wantIds = Collections.newSetFromMap(new ConcurrentHashMap<>());\n        private final Map<String, float[]> regions = new ConcurrentHashMap<>();\n        private final Map<String, List<String>> following = new ConcurrentHashMap<>();\n        private final Map<String, byte[]> tables = Collections.synchronizedMap(\n                new LinkedHashMap<String, byte[]>(20, 0.75f, false) {\n                    @Override\n                    protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {\n                        if (size() > 12) {\n                            regions.remove(eldest.getKey());\n                            following.remove(eldest.getKey());\n                            return true;\n                        }\n                        return false;\n                    }\n                });",
+          )
+          replace_exact(
+              xz_path,
+              "                if (goodUntil > 0 && System.currentTimeMillis() >= goodUntil) {\n                    clearOverlay();\n                }",
+              "                if (goodUntil > 0 && System.currentTimeMillis() >= goodUntil) {\n                    pauseRestore(\"验证连接暂时中断，正在自动恢复。\");\n                }",
+          )
+          replace_exact(
+              xz_path,
+              "            lockBtn = makeBtn(act, \"关闭还原\", \"#EDF4F1\", Color.parseColor(\"#216351\"));\n            lockBtn.setVisibility(View.GONE);\n            lockBtn.setOnClickListener(v -> reset(\"本页已停止还原。\"));\n            bodyLayout.addView(lockBtn, btnLp(act));\n\n            stateTv = new TextView(act);",
+              "            lockBtn = makeBtn(act, \"关闭还原\", \"#EDF4F1\", Color.parseColor(\"#216351\"));\n            lockBtn.setVisibility(View.GONE);\n            lockBtn.setOnClickListener(v -> reset(\"本页已停止还原。\"));\n            bodyLayout.addView(lockBtn, btnLp(act));\n\n            sharpnessBtn = makeBtn(act, \"画质：清晰优先\", \"#F2F7F5\", Color.parseColor(\"#154737\"));\n            sharpnessBtn.setOnClickListener(v -> {\n                preserveDetail = !preserveDetail;\n                sharpnessBtn.setText(preserveDetail ? \"画质：清晰优先\" : \"画质：接缝柔和\");\n            });\n            bodyLayout.addView(sharpnessBtn, btnLp(act));\n\n            stateTv = new TextView(act);",
+          )
+          replace_exact(
+              xz_path,
+              "            bodyLayout.addView(stateTv, slp);\n\n            card.addView(bodyLayout, blp);",
+              "            bodyLayout.addView(stateTv, slp);\n\n            TextView verTv = new TextView(act);\n            verTv.setText(\"星织 2.0.5\");\n            verTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);\n            verTv.setTextColor(Color.parseColor(\"#637871\"));\n            LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(\n                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);\n            vlp.topMargin = dp(act, 4);\n            bodyLayout.addView(verTv, vlp);\n\n            card.addView(bodyLayout, blp);",
+          )
+          replace_exact(
+              xz_path,
+              "        private void maybePoll() {\n"
+              "            if (polling || auth == null || detached) return;\n"
+              "            List<String> missingIds = new ArrayList<>();\n"
+              "            for (String id : wantIds) {\n"
+              "                if (!tables.containsKey(id)) {\n"
+              "                    missingIds.add(id);\n"
+              "                    if (missingIds.size() >= 2) break;\n"
+              "                }\n"
+              "            }\n"
+              "            if (System.currentTimeMillis() < nextPollAt && missingIds.isEmpty()) return;\n\n"
+              "            final AuthState curAuth = auth;\n"
+              "            final int n = rev;\n"
+              "            polling = true;",
+              "        private void setRegion(float[] r) {\n"
+              "            if (r == null || r.length < 4) return;\n"
+              "            if (hasCrop && cropX == r[0] && cropY == r[1] && cropW == r[2] && cropH == r[3]) return;\n"
+              "            cropX = r[0];\n"
+              "            cropY = r[1];\n"
+              "            cropW = r[2];\n"
+              "            cropH = r[3];\n"
+              "            hasCrop = true;\n"
+              "            sMain.post(this::positionOverlay);\n"
+              "        }\n\n"
+              "        private void pauseRestore(String message) {\n"
+              "            clearOverlay();\n"
+              "            setTitle(\"自动重连中\");\n"
+              "            say(message, false);\n"
+              "        }\n\n"
+              "        private void maybePoll() {\n"
+              "            if (polling || auth == null || detached) return;\n"
+              "            List<String> missingIds = new ArrayList<>();\n"
+              "            for (String id : wantIds) {\n"
+              "                if (!tables.containsKey(id)) {\n"
+              "                    missingIds.add(id);\n"
+              "                    if (missingIds.size() >= 2) break;\n"
+              "                }\n"
+              "            }\n"
+              "            final boolean need = !missingIds.isEmpty();\n"
+              "            final long reqStart = System.currentTimeMillis();\n"
+              "            if (reqStart < retryAt || (reqStart < nextPollAt && !need)) return;\n"
+              "            if (!need && !TextUtils.isEmpty(currentId)) {\n"
+              "                missingIds.add(currentId);\n"
+              "            }\n\n"
+              "            final AuthState curAuth = auth;\n"
+              "            final int n = rev;\n"
+              "            final boolean checkProof = verified || (++attempts % 3 == 0);\n"
+              "            polling = true;",
+          )
+          replace_exact(
+              xz_path,
+              "                    JSONObject answer = requestGateway(\"watch\", req.toString());\n"
+              "                    if (n != rev || auth == null || detached) return;\n\n"
+              "                    nextPollAt = System.currentTimeMillis() + 1300;\n"
+              "                    String state = answer.optString(\"state\", \"network\");\n"
+              "                    if (\"pending\".equals(state)) {\n"
+              "                        if (goodUntil > 0) {\n"
+              "                            sMain.post(() -> reset(\"该账号的指令已更新，请重新验证。\"));\n"
+              "                        }\n"
+              "                        return;\n"
+              "                    }\n"
+              "                    if (\"network\".equals(state)) {\n"
+              "                        if (System.currentTimeMillis() >= goodUntil) {\n"
+              "                            final String msg = diagnose(answer.optString(\"code\", \"NET\"));\n"
+              "                            sMain.post(() -> {\n"
+              "                                clearOverlay();\n"
+              "                                setCollapsed(false);\n"
+              "                                active = false;\n"
+              "                                setTitle(\"正在重试\");\n"
+              "                                say(msg, false);\n"
+              "                            });\n"
+              "                        }\n"
+              "                        return;\n"
+              "                    }\n"
+              "                    if (!\"ok\".equals(state)) {\n"
+              "                        final String msg = \"expired\".equals(state)\n"
+              "                                ? \"指令已过期，请重新生成。\"\n"
+              "                                : \"本次直播授权已结束。\";\n"
+              "                        sMain.post(() -> reset(msg));\n"
+              "                        return;\n"
+              "                    }\n\n"
+              "                    long expiresIn = Math.min(answer.optLong(\"expiresIn\", 5000), 10000L);\n"
+              "                    goodUntil = System.currentTimeMillis() + expiresIn;\n"
+              "                    nextPollAt = System.currentTimeMillis() + 4000;\n\n"
+              "                    JSONArray rect = answer.getJSONArray(\"rect\");\n"
+              "                    cropX = (float) rect.getDouble(0);\n"
+              "                    cropY = (float) rect.getDouble(1);\n"
+              "                    cropW = (float) rect.getDouble(2);\n"
+              "                    cropH = (float) rect.getDouble(3);\n"
+              "                    hasCrop = true;",
+              "                    JSONObject answer = requestGateway(\"watch\", req.toString(), missingIds, !missingIds.isEmpty(), checkProof);\n"
+              "                    if (n != rev || auth == null || detached) return;\n\n"
+              "                    long at = System.currentTimeMillis();\n"
+              "                    nextPollAt = at + 1250L;\n"
+              "                    String state = answer.optString(\"state\", \"network\");\n"
+              "                    if (\"pending\".equals(state)) {\n"
+              "                        if (verified) {\n"
+              "                            sMain.post(() -> reset(\"该账号的指令已更新，请重新验证。\"));\n"
+              "                        }\n"
+              "                        return;\n"
+              "                    }\n"
+              "                    if (\"network\".equals(state) || \"offline\".equals(state)) {\n"
+              "                        if (waitingSince == 0L) waitingSince = at;\n"
+              "                        retryAt = nextPollAt = at + Math.min(2400L, 500L * (++failures));\n"
+              "                        if (\"offline\".equals(state) && at - waitingSince >= 30000L) {\n"
+              "                            sMain.post(() -> reset(\"本次直播已结束，请重新验证。\"));\n"
+              "                            return;\n"
+              "                        }\n"
+              "                        if (\"offline\".equals(state) || at >= goodUntil) {\n"
+              "                            final String msg = \"offline\".equals(state)\n"
+              "                                    ? \"主播信号暂时中断，正在等待本场恢复。\"\n"
+              "                                    : diagnose(answer.optString(\"code\", \"NET\"));\n"
+              "                            sMain.post(() -> pauseRestore(msg));\n"
+              "                        }\n"
+              "                        return;\n"
+              "                    }\n"
+              "                    if (!\"ok\".equals(state)) {\n"
+              "                        final String msg = \"expired\".equals(state)\n"
+              "                                ? \"指令已过期，请重新生成。\"\n"
+              "                                : \"本次直播授权已结束。\";\n"
+              "                        sMain.post(() -> reset(msg));\n"
+              "                        return;\n"
+              "                    }\n\n"
+              "                    waitingSince = 0L;\n"
+              "                    failures = 0;\n"
+              "                    retryAt = 0L;\n"
+              "                    verified = true;\n"
+              "                    long expiresIn = Math.min(answer.optLong(\"expiresIn\", 5000L), 10000L);\n"
+              "                    goodUntil = reqStart + expiresIn;\n"
+              "                    if (at >= goodUntil) {\n"
+              "                        sMain.post(() -> reset(\"指令已过期，请重新生成。\"));\n"
+              "                        return;\n"
+              "                    }\n\n"
+              "                    JSONArray rect = answer.getJSONArray(\"rect\");\n"
+              "                    headCrop = new float[]{\n"
+              "                            (float) rect.getDouble(0),\n"
+              "                            (float) rect.getDouble(1),\n"
+              "                            (float) rect.getDouble(2),\n"
+              "                            (float) rect.getDouble(3)\n"
+              "                    };",
+          )
+          replace_exact(
+              xz_path,
+              "                    sMain.post(() -> {\n"
+              "                        if (n != rev || detached) return;\n"
+              "                        if (copyBtn != null) copyBtn.setVisibility(View.GONE);\n"
+              "                        ensureVideoAttached();\n"
+              "                    });",
+              "                    List<String> frameIds = new ArrayList<>(frames.length());\n"
+              "                    for (int i = 0; i < frames.length(); i++) {\n"
+              "                        JSONObject f = frames.getJSONObject(i);\n"
+              "                        String fid = f.getString(\"id\");\n"
+              "                        frameIds.add(fid);\n"
+              "                        JSONArray fRect = f.optJSONArray(\"rect\");\n"
+              "                        if (fRect != null && fRect.length() == 4) {\n"
+              "                            regions.put(fid, new float[]{\n"
+              "                                    (float) fRect.getDouble(0),\n"
+              "                                    (float) fRect.getDouble(1),\n"
+              "                                    (float) fRect.getDouble(2),\n"
+              "                                    (float) fRect.getDouble(3)\n"
+              "                            });\n"
+              "                        }\n"
+              "                    }\n"
+              "                    for (int i = 0; i < frameIds.size(); i++) {\n"
+              "                        List<String> nextList = new ArrayList<>();\n"
+              "                        for (int j = i + 1; j < frameIds.size(); j++) nextList.add(frameIds.get(j));\n"
+              "                        following.put(frameIds.get(i), nextList);\n"
+              "                    }\n"
+              "                    float[] targetRegion = !TextUtils.isEmpty(currentId) ? regions.get(currentId) : null;\n"
+              "                    setRegion(targetRegion != null ? targetRegion : headCrop);\n"
+              "                    boolean gotWanted = false;\n"
+              "                    for (String id : missingIds) {\n"
+              "                        if (tables.containsKey(id)) { gotWanted = true; break; }\n"
+              "                    }\n"
+              "                    if (need && !gotWanted) {\n"
+              "                        retryAt = at + Math.min(1400L, 350L * (++fastRetry));\n"
+              "                    } else {\n"
+              "                        fastRetry = 0;\n"
+              "                    }\n"
+              "                    List<String> aheadList = !TextUtils.isEmpty(currentId) ? following.get(currentId) : null;\n"
+              "                    int ahead = aheadList != null ? aheadList.size() : 0;\n"
+              "                    nextPollAt = at + (ahead >= 2 ? 2600L : ahead == 1 ? 1450L : 1100L);\n\n"
+              "                    sMain.post(() -> {\n"
+              "                        if (n != rev || detached) return;\n"
+              "                        if (copyBtn != null) copyBtn.setVisibility(View.GONE);\n"
+              "                        ensureVideoAttached();\n"
+              "                    });",
+          )
+          replace_exact(
+              xz_path,
+              "                XingzhiRenderer.DrawResult info = renderer.draw(bmp, ec[0], ec[1], ec[2], ec[3], tables, wantIds);\n"
+              "                if (info.issue == null) {\n"
+              "                    markerMissStreak = 0;\n"
+              "                    lastOkAt = System.currentTimeMillis();\n"
+              "                    sMain.post(() -> {\n"
+              "                        if (detached || overlayView == null) return;\n"
+              "                        if (overlayView.getAlpha() < 1f) {\n"
+              "                            overlayView.setAlpha(1f);\n"
+              "                            positionOverlay();\n"
+              "                        }\n"
+              "                        if (!active) {\n"
+              "                            active = true;\n"
+              "                            setCollapsed(true);\n"
+              "                        }\n"
+              "                        updatePanelAppearance();\n"
+              "                        setTitle(\"已还原\");\n"
+              "                        say(\"只还原视频区域 · \" + info.width + \" × \" + info.height, true);\n"
+              "                    });\n"
+              "                } else if (\"missing\".equals(info.issue) && System.currentTimeMillis() - lastOkAt < 1200) {\n"
+              "                    setTitle(\"同步中\");\n"
+              "                    sMain.post(this::maybePoll);\n"
+              "                } else {\n"
+              "                    if (\"marker\".equals(info.issue)) {\n"
+              "                        float ratio = (float) bmp.getWidth() / Math.max(1, bmp.getHeight());\n"
+              "                        if (Math.abs(ratio - (16f / 9f)) > 0.03f && ++markerMissStreak >= 4) {\n"
+              "                            markerMissStreak = 0;\n"
+              "                            use169Fit = !use169Fit;\n"
+              "                            sMain.post(this::positionOverlay);\n"
+              "                        }\n"
+              "                    }\n"
+              "                    sMain.post(() -> {\n"
+              "                        if (detached) return;\n"
+              "                        if (overlayView != null) overlayView.setAlpha(0f);\n"
+              "                        setTitle(\"已验证\");\n"
+              "                        say(\"marker\".equals(info.issue)\n"
+              "                                ? \"未读到同步条，请选原画清晰度。\"\n"
+              "                                : \"正在同步视频…\", false);\n"
+              "                        if (\"missing\".equals(info.issue)) maybePoll();\n"
+              "                    });\n"
+              "                }",
+              "                XingzhiRenderer.DrawResult info = renderer.draw(bmp, ec[0], ec[1], ec[2], ec[3], tables, wantIds, preserveDetail);\n"
+              "                long now = System.currentTimeMillis();\n"
+              "                if (info.issue == null) {\n"
+              "                    wantIds.clear();\n"
+              "                    markerMissStreak = 0;\n"
+              "                    lastOkAt = now;\n"
+              "                    if (info.id != null && !info.id.equals(currentId)) {\n"
+              "                        currentId = info.id;\n"
+              "                        float[] r = regions.get(currentId);\n"
+              "                        if (r != null) setRegion(r);\n"
+              "                        List<String> fList = following.get(currentId);\n"
+              "                        if (fList == null || fList.isEmpty()) {\n"
+              "                            nextPollAt = Math.min(nextPollAt, now + 300L);\n"
+              "                        }\n"
+              "                    }\n"
+              "                    sMain.post(() -> {\n"
+              "                        if (detached || overlayView == null) return;\n"
+              "                        if (overlayView.getAlpha() < 1f) {\n"
+              "                            overlayView.setAlpha(1f);\n"
+              "                            positionOverlay();\n"
+              "                        }\n"
+              "                        if (!active) {\n"
+              "                            active = true;\n"
+              "                            setCollapsed(true);\n"
+              "                        }\n"
+              "                        updatePanelAppearance();\n"
+              "                        setTitle(\"已还原\");\n"
+              "                        say(\"只还原视频区域 · \" + info.width + \" × \" + info.height, true);\n"
+              "                    });\n"
+              "                } else {\n"
+              "                    if (\"marker\".equals(info.issue)) {\n"
+              "                        currentId = \"\";\n"
+              "                        if (headCrop != null) setRegion(headCrop);\n"
+              "                        float ratio = (float) bmp.getWidth() / Math.max(1, bmp.getHeight());\n"
+              "                        if (Math.abs(ratio - (16f / 9f)) > 0.03f && ++markerMissStreak >= 4) {\n"
+              "                            markerMissStreak = 0;\n"
+              "                            use169Fit = !use169Fit;\n"
+              "                            sMain.post(this::positionOverlay);\n"
+              "                        }\n"
+              "                    }\n"
+              "                    if (\"missing\".equals(info.issue) && now >= retryAt && !polling) {\n"
+              "                        sMain.post(this::maybePoll);\n"
+              "                    }\n"
+              "                    if (lastOkAt > 0 && now - lastOkAt < 1100L) {\n"
+              "                        setTitle(\"同步中\");\n"
+              "                        return;\n"
+              "                    }\n"
+              "                    sMain.post(() -> {\n"
+              "                        if (detached) return;\n"
+              "                        if (overlayView != null) overlayView.setAlpha(0f);\n"
+              "                        setTitle(\"已验证\");\n"
+              "                        say(\"marker\".equals(info.issue)\n"
+              "                                ? \"未读到同步条，请选高清或原画并保留完整视频。\"\n"
+              "                                : \"正在同步视频…\", false);\n"
+              "                    });\n"
+              "                }",
+          )
+          replace_exact(
+              xz_path,
+              "        private void clearOverlay() {\n"
+              "            if (overlayView != null) overlayView.setAlpha(0f);\n"
+              "            tables.clear();\n"
+              "            wantIds.clear();\n"
+              "            goodUntil = 0;\n"
+              "            hasCrop = false;\n"
+              "            lastOkAt = 0;\n"
+              "        }",
+              "        private void clearOverlay() {\n"
+              "            if (overlayView != null) overlayView.setAlpha(0f);\n"
+              "            tables.clear();\n"
+              "            regions.clear();\n"
+              "            following.clear();\n"
+              "            wantIds.clear();\n"
+              "            goodUntil = 0;\n"
+              "            hasCrop = false;\n"
+              "            headCrop = null;\n"
+              "            currentId = \"\";\n"
+              "            lastOkAt = 0;\n"
+              "        }",
+          )
+          replace_exact(
+              xz_path,
+              "            nextPollAt = 0;\n            active = false;\n            polling = false;",
+              "            nextPollAt = 0;\n            active = false;\n            polling = false;\n            verified = false;\n            waitingSince = 0L;\n            failures = 0;\n            attempts = 0;\n            retryAt = 0L;\n            fastRetry = 0;",
+          )
+          replace_exact(
+              xz_path,
+              "    private static JSONObject requestGateway(String type, String body) {\n"
+              "        JSONObject primary = postJson(type, ENDPOINTS[0] + type, body, 3500);\n"
+              "        String ps = primary.optString(\"state\", \"network\");\n"
+              "        if (!\"network\".equals(ps) && !\"offline\".equals(ps) && !\"ended\".equals(ps)) {\n"
+              "            return primary;\n"
+              "        }\n"
+              "        JSONObject backup = postJson(type, ENDPOINTS[1] + type, body, 4500);\n"
+              "        if (!\"network\".equals(backup.optString(\"state\", \"network\"))) {\n"
+              "            return backup;\n"
+              "        }\n"
+              "        if (\"network\".equals(ps)) {\n"
+              "            return failed(primary.optString(\"code\", \"NET\") + \"/\" + backup.optString(\"code\", \"NET\"));\n"
+              "        }\n"
+              "        return primary;\n"
+              "    }",
+              "    private static JSONObject requestGateway(String type, String body) {\n"
+              "        return requestGateway(type, body, Collections.emptyList(), false, false);\n"
+              "    }\n\n"
+              "    private static boolean isUsefulAnswer(String type, JSONObject r, List<String> ids, boolean need, boolean checkProof) {\n"
+              "        if (r == null) return false;\n"
+              "        String st = r.optString(\"state\", \"network\");\n"
+              "        if (\"status\".equals(type)) return \"online\".equals(st);\n"
+              "        if (\"ok\".equals(st)) {\n"
+              "            if (!need) return true;\n"
+              "            JSONArray frames = r.optJSONArray(\"frames\");\n"
+              "            if (frames != null) {\n"
+              "                for (int i = 0; i < frames.length(); i++) {\n"
+              "                    JSONObject f = frames.optJSONObject(i);\n"
+              "                    if (f != null && ids.contains(f.optString(\"id\", \"\"))) return true;\n"
+              "                }\n"
+              "            }\n"
+              "            return false;\n"
+              "        }\n"
+              "        return \"pending\".equals(st) && !checkProof;\n"
+              "    }\n\n"
+              "    private static JSONObject requestGateway(final String type, final String body,\n"
+              "                                             final List<String> ids, final boolean need, final boolean checkProof) {\n"
+              "        final CountDownLatch latch = new CountDownLatch(1);\n"
+              "        final AtomicReference<JSONObject> finalRes = new AtomicReference<>();\n"
+              "        final AtomicReference<JSONObject> primaryRef = new AtomicReference<>();\n"
+              "        final AtomicReference<JSONObject> backupRef = new AtomicReference<>();\n"
+              "        final AtomicBoolean backupStarted = new AtomicBoolean(false);\n"
+              "        final Object lock = new Object();\n\n"
+              "        final Runnable startBackup = () -> {\n"
+              "            if (!backupStarted.compareAndSet(false, true) || finalRes.get() != null) return;\n"
+              "            sGatePool.execute(() -> {\n"
+              "                JSONObject r = postJson(type, ENDPOINTS[1] + type, body, 2800);\n"
+              "                synchronized (lock) {\n"
+              "                    if (finalRes.get() != null) return;\n"
+              "                    backupRef.set(r);\n"
+              "                    String st = r.optString(\"state\", \"network\");\n"
+              "                    if (\"watch\".equals(type) && (\"pending\".equals(st) || \"expired\".equals(st) || \"ended\".equals(st) || \"offline\".equals(st))) {\n"
+              "                        finalRes.set(r);\n"
+              "                        latch.countDown();\n"
+              "                        return;\n"
+              "                    }\n"
+              "                    if (isUsefulAnswer(type, r, ids, need, checkProof)) {\n"
+              "                        finalRes.set(r);\n"
+              "                        latch.countDown();\n"
+              "                        return;\n"
+              "                    }\n"
+              "                    JSONObject p = primaryRef.get();\n"
+              "                    if (p != null) {\n"
+              "                        String pst = p.optString(\"state\", \"network\");\n"
+              "                        if (!\"network\".equals(st)) {\n"
+              "                            finalRes.set(r);\n"
+              "                        } else if (checkProof && (\"pending\".equals(pst) || \"expired\".equals(pst))) {\n"
+              "                            JSONObject off = new JSONObject();\n"
+              "                            try { off.put(\"state\", \"offline\"); } catch (Throwable ignored) {}\n"
+              "                            finalRes.set(off);\n"
+              "                        } else {\n"
+              "                            finalRes.set(\"network\".equals(pst)\n"
+              "                                    ? failed(p.optString(\"code\", \"NET\") + \"/\" + r.optString(\"code\", \"NET\"))\n"
+              "                                    : p);\n"
+              "                        }\n"
+              "                        latch.countDown();\n"
+              "                    }\n"
+              "                }\n"
+              "            });\n"
+              "        };\n\n"
+              "        sGatePool.execute(() -> {\n"
+              "            JSONObject r = postJson(type, ENDPOINTS[0] + type, body, 2800);\n"
+              "            synchronized (lock) {\n"
+              "                if (finalRes.get() != null) return;\n"
+              "                primaryRef.set(r);\n"
+              "                if (isUsefulAnswer(type, r, ids, need, checkProof)) {\n"
+              "                    finalRes.set(r);\n"
+              "                    latch.countDown();\n"
+              "                    return;\n"
+              "                }\n"
+              "                JSONObject b = backupRef.get();\n"
+              "                if (b != null) {\n"
+              "                    String bst = b.optString(\"state\", \"network\");\n"
+              "                    String pst = r.optString(\"state\", \"network\");\n"
+              "                    if (!\"network\".equals(bst)) {\n"
+              "                        finalRes.set(b);\n"
+              "                    } else if (checkProof && (\"pending\".equals(pst) || \"expired\".equals(pst))) {\n"
+              "                        JSONObject off = new JSONObject();\n"
+              "                        try { off.put(\"state\", \"offline\"); } catch (Throwable ignored) {}\n"
+              "                        finalRes.set(off);\n"
+              "                    } else {\n"
+              "                        finalRes.set(\"network\".equals(pst)\n"
+              "                                ? failed(r.optString(\"code\", \"NET\") + \"/\" + b.optString(\"code\", \"NET\"))\n"
+              "                                : r);\n"
+              "                    }\n"
+              "                    latch.countDown();\n"
+              "                    return;\n"
+              "                }\n"
+              "            }\n"
+              "            startBackup.run();\n"
+              "        });\n\n"
+              "        try {\n"
+              "            if (!latch.await(650, TimeUnit.MILLISECONDS)) {\n"
+              "                startBackup.run();\n"
+              "                latch.await(3250, TimeUnit.MILLISECONDS);\n"
+              "            }\n"
+              "        } catch (InterruptedException ignored) {}\n\n"
+              "        JSONObject out = finalRes.get();\n"
+              "        if (out != null) return out;\n"
+              "        JSONObject b = backupRef.get();\n"
+              "        if (b != null && !\"network\".equals(b.optString(\"state\", \"network\"))) return b;\n"
+              "        JSONObject p = primaryRef.get();\n"
+              "        if (p != null && !\"network\".equals(p.optString(\"state\", \"network\"))) return p;\n"
+              "        return failed(\"TIME\");\n"
+              "    }",
+          )
+          print("ALL 2.0.5 PATCHES APPLIED CLEANLY")
+          PYEOF
+      - name: Commit and cleanup workflow
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git rm -f .github/workflows/batch_patch_douyuplus.yml
+          git add -A
+          git commit -m "feat(xingzhi): upgrade to 2.0.5 shader, per-frame region anchoring, successor prefetch & hedged gateway"
+          git push
