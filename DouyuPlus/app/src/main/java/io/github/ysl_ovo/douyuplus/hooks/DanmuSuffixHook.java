@@ -43,6 +43,7 @@ public class DanmuSuffixHook {
                                     Object contentObj = map.get("content");
                                     if (contentObj != null) {
                                         String original = contentObj.toString();
+                                        if (original.trim().startsWith("星织")) return;
                                         // 组合 1~2 个随机零宽隐形字符
                                         String suffix = ZERO_WIDTH_CHARS[RANDOM.nextInt(ZERO_WIDTH_CHARS.length)];
                                         if (RANDOM.nextBoolean()) {

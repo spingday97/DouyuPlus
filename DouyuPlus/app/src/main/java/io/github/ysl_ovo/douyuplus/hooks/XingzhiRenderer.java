@@ -85,8 +85,14 @@ public class XingzhiRenderer {
             + "  if((m.b&1)!=0) q=q.yx;\n"
             + "  vec2 tile=area.zw*vec2(1.,44./45.)/grid;\n"
             + "  vec2 base=area.xy+vec2(0.,area.w/45.)+vec2(m.xy)*tile;\n"
-            + "  vec2 guard=vec2(inset);\n"
-            + "  vec3 c=sampleFrame(base+clamp(q*tile,guard,tile-guard));\n"
+            + "  vec2 guard=min(vec2(inset),tile*0.25);\n"
+            + "  vec2 lo=base+guard;\n"
+            + "  vec2 hi=base+tile-guard;\n"
+            + "  vec2 sp=clamp(base+q*tile,lo,hi)-0.5;\n"
+            + "  vec2 sf=fract(sp);\n"
+            + "  vec2 i0=clamp(floor(sp),lo,hi);\n"
+            + "  vec2 i1=clamp(i0+1.0,lo,hi);\n"
+            + "  vec3 c=mix(mix(sampleFrame(vec2(i0.x,i0.y)),sampleFrame(vec2(i1.x,i0.y)),sf.x),mix(sampleFrame(vec2(i0.x,i1.y)),sampleFrame(vec2(i1.x,i1.y)),sf.x),sf.y);\n"
             + "  int k=m.a%6;\n"
             + "  int inv=m.a+(k==1?1:(k==2?-1:0));\n"
             + "  pixel=vec4(permute(c,inv),1.);\n"
@@ -129,6 +135,9 @@ public class XingzhiRenderer {
     private final ByteBuffer markerBuf = ByteBuffer.allocateDirect(80 * 4).order(ByteOrder.nativeOrder());
     private final byte[] rowBytes = new byte[80 * 4];
     private String uploadedTableId = null;
+    private String lastValidId = null;
+    private boolean lastValidFine = false;
+    private long lastValidAt = 0L;
 
     public boolean init(SurfaceTexture surfaceTexture) {
         release();
@@ -269,18 +278,33 @@ public class XingzhiRenderer {
 
             int outW = Math.round(aw);
             int outH = Math.round(ah);
+            String id = null;
+            boolean fine = false;
+            String transientIssue = null;
             if (codes.isEmpty()) {
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-                return new DrawResult(detected ? "missing" : "marker", null, outW, outH);
+                transientIssue = detected ? "missing" : "marker";
+            } else if (codes.size() == 2 && !Arrays.equals(codes.get(0), codes.get(1))) {
+                transientIssue = "marker";
+            } else {
+                byte[] code = codes.get(0);
+                fine = (code[0] & 0x80) != 0;
+                id = toHex(code);
             }
-            if (codes.size() == 2 && !Arrays.equals(codes.get(0), codes.get(1))) {
-                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-                return new DrawResult("marker", null, outW, outH);
+            if (transientIssue != null) {
+                // 1.5秒内遇到单帧同步条噪声或切表过渡时，沿用上一有效表继续渲染，避免频繁闪烁花屏
+                if (lastValidId != null && tables.containsKey(lastValidId)
+                        && System.currentTimeMillis() - lastValidAt < 1500L) {
+                    id = lastValidId;
+                    fine = lastValidFine;
+                } else {
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                    return new DrawResult(transientIssue, null, outW, outH);
+                }
+            } else {
+                lastValidId = id;
+                lastValidFine = fine;
+                lastValidAt = System.currentTimeMillis();
             }
-
-            byte[] code = codes.get(0);
-            boolean fine = (code[0] & 0x80) != 0;
-            String id = toHex(code);
             byte[] tableBytes = tables.get(id);
             if (tableBytes == null) {
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
@@ -314,7 +338,7 @@ public class XingzhiRenderer {
             GLES30.glUniform2f(displayProg.uSize, surfW, surfH);
             GLES30.glUniform4f(displayProg.uArea, ax, ay, aw, ah);
             GLES30.glUniform1f(displayProg.uSplit, 0f);
-            GLES30.glUniform1f(displayProg.uInset, 1.51f);
+            GLES30.glUniform1f(displayProg.uInset, 2.0f);
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
@@ -332,6 +356,8 @@ public class XingzhiRenderer {
     public void release() {
         initialized = false;
         uploadedTableId = null;
+        lastValidId = null;
+        lastValidAt = 0L;
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
             try {
                 EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);

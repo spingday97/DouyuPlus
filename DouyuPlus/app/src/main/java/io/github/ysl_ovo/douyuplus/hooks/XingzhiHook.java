@@ -299,7 +299,7 @@ public class XingzhiHook {
                         && trackedVideoView != null && overlayView != null && renderer.isInitialized()) {
                     captureAndDraw();
                 }
-                sMain.postDelayed(this, 33);
+                sMain.postDelayed(this, 20);
             }
         };
 
@@ -780,10 +780,13 @@ public class XingzhiHook {
 
             int targetW = vw;
             int targetH = vh;
-            if (targetW > 1280) {
-                float scale = 1280f / targetW;
-                targetW = 1280;
-                targetH = Math.max(1, Math.round(vh * scale));
+            // 按原画 1920 宽抓取 Surface 原始缓冲，避免竖屏降采样导致瓦片边缘串色和同步条模糊
+            if (vw >= vh) {
+                targetW = 1920;
+                targetH = Math.max(1, Math.round(1920f * vh / vw));
+            } else if (targetH < 1080) {
+                targetH = 1080;
+                targetW = Math.max(1, Math.round(1080f * vw / vh));
             }
             if (captureBitmap == null || captureBitmap.isRecycled()
                     || captureBitmap.getWidth() != targetW || captureBitmap.getHeight() != targetH) {
