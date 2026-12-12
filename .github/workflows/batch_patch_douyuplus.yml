@@ -1,0 +1,383 @@
+name: Batch Patch DouyuPlus
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fix zero-copy flicker, RGBA16F glitch, and subtitle blur
+        run: |
+          python3 - << 'PYEOF'
+          import os
+
+          def replace_exact(path, old, new):
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read()
+              if old not in text:
+                  raise AssertionError("ANCHOR NOT FOUND in " + path + ": " + repr(old[:120]))
+              if text.count(old) > 1:
+                  raise AssertionError("ANCHOR NOT UNIQUE in " + path + ": " + repr(old[:120]))
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text.replace(old, new, 1))
+
+          root_dir = os.environ.get("PATCH_ROOT", "DouyuPlus")
+          pkg_dir = os.path.join(root_dir, "app/src/main/java/io/github/ysl_ovo/douyuplus")
+          hooks_dir = os.path.join(pkg_dir, "hooks")
+
+          # 1. DouyuPlusConfig.java: default temporal to false (disabled to prevent ghosting/glitching)
+          cfg_path = os.path.join(pkg_dir, "DouyuPlusConfig.java")
+          replace_exact(
+              cfg_path,
+              '''    public static boolean isXingzhiTemporalEnabled() {
+                  return isEnabled(KEY_XINGZHI_TEMPORAL, true);
+              }''',
+              '''    public static boolean isXingzhiTemporalEnabled() {
+                  return isEnabled(KEY_XINGZHI_TEMPORAL, false);
+              }''',
+          )
+
+          # 2. SettingsHook.java: remove temporal denoise row to keep settings clean & rock-solid
+          set_path = os.path.join(hooks_dir, "SettingsHook.java")
+          replace_exact(
+              set_path,
+              '''        addSwitchRow(
+                          activity,
+                          root,
+                          "星织 · 60fps 时域降噪",
+                          "基于运动门控的跨帧时域降噪，压制 2K60 直播低码率颗粒蠕动与背景闪烁（防拖影保护）",
+                          DouyuPlusConfig.KEY_XINGZHI_TEMPORAL,
+                          true
+                  );
+          ''',
+              '',
+          )
+
+          # 3. XingzhiRenderer.java:
+          # - Fix flicker: add 450ms lastGoodTableId grace period in drawZeroCopyFrame so 1-frame marker misses never flash raw scrambled frames
+          # - Fix glitching: force rock-solid GL_RGBA8 (disable RGBA16F FBO & histTex ping-pong feedback)
+          # - Fix blurry subtitles: remove bilateral luma blur completely; keep Y 100% crisp, apply pure luma-guided 4:2:0 chroma sharpening + clean AMD CAS + dark-only dither
+          r_path = os.path.join(hooks_dir, "XingzhiRenderer.java")
+          replace_exact(
+              r_path,
+              '''    private static final String POST_PASS =
+                      "#version 300 es\\n"
+                      + "precision highp float;\\n"
+                      + "precision highp int;\\n"
+                      + "precision highp sampler2D;\\n"
+                      + "uniform sampler2D frame, history;\\n"
+                      + "uniform vec2 size, origin;\\n"
+                      + "uniform float enhance, temporal, dither;\\n"
+                      + "out vec4 pixel;\\n"
+                      + "vec3 rgb2ycc(vec3 c){\\n"
+                      + "  float y=dot(c,vec3(0.2126,0.7152,0.0722));\\n"
+                      + "  return vec3(y,(c.b-y)*0.5389,(c.r-y)*0.6350);\\n"
+                      + "}\\n"
+                      + "vec3 ycc2rgb(vec3 ycc){\\n"
+                      + "  float r=ycc.x+ycc.z*1.5748;\\n"
+                      + "  float b=ycc.x+ycc.y*1.8556;\\n"
+                      + "  float g=ycc.x-ycc.y*0.1873-ycc.z*0.4681;\\n"
+                      + "  return clamp(vec3(r,g,b),0.,1.);\\n"
+                      + "}\\n"
+                      + "float hash12(vec2 p){\\n"
+                      + "  vec3 p3=fract(vec3(p.xyx)*0.1031);\\n"
+                      + "  p3+=dot(p3,p3.yzx+33.33);\\n"
+                      + "  return fract((p3.x+p3.y)*p3.z);\\n"
+                      + "}\\n"
+                      + "void main(){\\n"
+                      + "  ivec2 dim=textureSize(frame,0);\\n"
+                      + "  ivec2 p=clamp(ivec2(gl_FragCoord.xy-origin),ivec2(0),dim-1);\\n"
+                      + "  vec3 e=texelFetch(frame,p,0).rgb;\\n"
+                      + "  vec3 b=texelFetch(frame,clamp(p+ivec2(0,-1),ivec2(0),dim-1),0).rgb;\\n"
+                      + "  vec3 d=texelFetch(frame,clamp(p+ivec2(-1,0),ivec2(0),dim-1),0).rgb;\\n"
+                      + "  vec3 f=texelFetch(frame,clamp(p+ivec2(1,0),ivec2(0),dim-1),0).rgb;\\n"
+                      + "  vec3 h=texelFetch(frame,clamp(p+ivec2(0,1),ivec2(0),dim-1),0).rgb;\\n"
+                      + "  vec3 outCol=e;\\n"
+                      + "  float ye=dot(e,vec3(0.2126,0.7152,0.0722));\\n"
+                      + "  float darkMask=1.-smoothstep(0.06,0.28,ye);\\n"
+                      + "  if(enhance>0.001){\\n"
+                      + "    vec3 yE=rgb2ycc(e); vec3 yB=rgb2ycc(b); vec3 yD=rgb2ycc(d); vec3 yF=rgb2ycc(f); vec3 yH=rgb2ycc(h);\\n"
+                      + "    // 1. Edge-preserving bilateral de-block & de-mosquito on flat/skin/dark areas\\n"
+                      + "    float sigma=mix(0.022,0.042,darkMask);\\n"
+                      + "    float invS2=1./(sigma*sigma);\\n"
+                      + "    float wB=exp(-dot(b-e,b-e)*invS2);\\n"
+                      + "    float wD=exp(-dot(d-e,d-e)*invS2);\\n"
+                      + "    float wF=exp(-dot(f-e,f-e)*invS2);\\n"
+                      + "    float wH=exp(-dot(h-e,h-e)*invS2);\\n"
+                      + "    float wSum=1.+0.65*(wB+wD+wF+wH);\\n"
+                      + "    vec3 cleanYcc=(yE+0.65*(yB*wB+yD*wD+yF*wF+yH*wH))/wSum;\\n"
+                      + "    // 2. Luma-guided 4:2:0 chroma reconstruction (align 720p CbCr to 2K luma edges)\\n"
+                      + "    float cInv=1./(0.028*0.028);\\n"
+                      + "    float lB=exp(-(yB.x-yE.x)*(yB.x-yE.x)*cInv);\\n"
+                      + "    float lD=exp(-(yD.x-yE.x)*(yD.x-yE.x)*cInv);\\n"
+                      + "    float lF=exp(-(yF.x-yE.x)*(yF.x-yE.x)*cInv);\\n"
+                      + "    float lH=exp(-(yH.x-yE.x)*(yH.x-yE.x)*cInv);\\n"
+                      + "    float lSum=1.+lB+lD+lF+lH;\\n"
+                      + "    vec2 guidedCC=(yE.yz+yB.yz*lB+yD.yz*lD+yF.yz*lF+yH.yz*lH)/lSum;\\n"
+                      + "    vec2 avgCC=(yB.yz+yD.yz+yF.yz+yH.yz)*0.25;\\n"
+                      + "    vec2 sharpCC=clamp(guidedCC+(guidedCC-avgCC)*0.45,vec2(-0.5),vec2(0.5));\\n"
+                      + "    vec3 recon=ycc2rgb(vec3(mix(yE.x,cleanYcc.x,0.55+0.30*darkMask),mix(cleanYcc.yz,sharpCC,0.72)));\\n"
+                      + "    // 3. Mild adaptive CAS micro-contrast recovery\\n"
+                      + "    vec3 mn=min(min(min(d,recon),min(f,b)),h);\\n"
+                      + "    vec3 mx=max(max(max(d,recon),max(f,b)),h);\\n"
+                      + "    vec3 rcpMx=1./max(mx,vec3(1e-5));\\n"
+                      + "    vec3 amp=sqrt(clamp(min(mn,2.-mx)*rcpMx,0.,1.));\\n"
+                      + "    float peak=-1./mix(8.5,5.5,clamp(enhance,0.,1.));\\n"
+                      + "    vec3 w=amp*peak;\\n"
+                      + "    vec3 rcpW=1./(1.+4.*w);\\n"
+                      + "    float shadowGuard=smoothstep(0.03,0.14,ye);\\n"
+                      + "    vec3 sharp=clamp((recon+(b+d+f+h)*w)*rcpW,0.,1.);\\n"
+                      + "    outCol=mix(recon,sharp,0.35+0.65*shadowGuard);\\n"
+                      + "  }\\n"
+                      + "  // 4. 60fps motion-gated temporal accumulation with 3x3 neighborhood anti-ghost clamp\\n"
+                      + "  if(temporal>0.5){\\n"
+                      + "    vec3 a=texelFetch(frame,clamp(p+ivec2(-1,-1),ivec2(0),dim-1),0).rgb;\\n"
+                      + "    vec3 c=texelFetch(frame,clamp(p+ivec2(1,-1),ivec2(0),dim-1),0).rgb;\\n"
+                      + "    vec3 g=texelFetch(frame,clamp(p+ivec2(-1,1),ivec2(0),dim-1),0).rgb;\\n"
+                      + "    vec3 i=texelFetch(frame,clamp(p+ivec2(1,1),ivec2(0),dim-1),0).rgb;\\n"
+                      + "    vec3 nbMin=min(min(min(outCol,e),min(min(b,d),min(f,h))),min(min(a,c),min(g,i)));\\n"
+                      + "    vec3 nbMax=max(max(max(outCol,e),max(max(b,d),max(f,h))),max(max(a,c),max(g,i)));\\n"
+                      + "    vec3 prev=texelFetch(history,p,0).rgb;\\n"
+                      + "    vec3 prevClamped=clamp(prev,nbMin,nbMax);\\n"
+                      + "    vec3 diff=abs(outCol-prev);\\n"
+                      + "    float motion=max(dot(diff,vec3(0.2126,0.7152,0.0722)),0.5*max(max(diff.r,diff.g),diff.b));\\n"
+                      + "    float tWeight=(1.-smoothstep(0.014,0.058,motion))*0.38;\\n"
+                      + "    outCol=mix(outCol,prevClamped,tWeight);\\n"
+                      + "  }\\n"
+                      + "  if(dither>0.5){\\n"
+                      + "    float n1=hash12(gl_FragCoord.xy);\\n"
+                      + "    float n2=hash12(gl_FragCoord.xy+vec2(17.3,31.7));\\n"
+                      + "    float tri=(n1+n2-1.)/255.;\\n"
+                      + "    outCol=clamp(outCol+tri*(0.55+0.45*darkMask),0.,1.);\\n"
+                      + "  }\\n"
+                      + "  pixel=vec4(outCol,1.);\\n"
+                      + "}\\n";''',
+              '''    private static final String POST_PASS =
+                      "#version 300 es\\n"
+                      + "precision highp float;\\n"
+                      + "precision highp int;\\n"
+                      + "precision highp sampler2D;\\n"
+                      + "uniform sampler2D frame, history;\\n"
+                      + "uniform vec2 size, origin;\\n"
+                      + "uniform float enhance, temporal, dither;\\n"
+                      + "out vec4 pixel;\\n"
+                      + "vec3 rgb2ycc(vec3 c){\\n"
+                      + "  float y=dot(c,vec3(0.2126,0.7152,0.0722));\\n"
+                      + "  return vec3(y,(c.b-y)*0.5389,(c.r-y)*0.6350);\\n"
+                      + "}\\n"
+                      + "vec3 ycc2rgb(vec3 ycc){\\n"
+                      + "  float r=ycc.x+ycc.z*1.5748;\\n"
+                      + "  float b=ycc.x+ycc.y*1.8556;\\n"
+                      + "  float g=ycc.x-ycc.y*0.1873-ycc.z*0.4681;\\n"
+                      + "  return clamp(vec3(r,g,b),0.,1.);\\n"
+                      + "}\\n"
+                      + "float hash12(vec2 p){\\n"
+                      + "  vec3 p3=fract(vec3(p.xyx)*0.1031);\\n"
+                      + "  p3+=dot(p3,p3.yzx+33.33);\\n"
+                      + "  return fract((p3.x+p3.y)*p3.z);\\n"
+                      + "}\\n"
+                      + "void main(){\\n"
+                      + "  ivec2 dim=textureSize(frame,0);\\n"
+                      + "  ivec2 p=clamp(ivec2(gl_FragCoord.xy-origin),ivec2(0),dim-1);\\n"
+                      + "  vec3 e=texelFetch(frame,p,0).rgb;\\n"
+                      + "  if(enhance<=0.001){pixel=vec4(e,1.);return;}\\n"
+                      + "  vec3 b=texelFetch(frame,clamp(p+ivec2(0,-1),ivec2(0),dim-1),0).rgb;\\n"
+                      + "  vec3 d=texelFetch(frame,clamp(p+ivec2(-1,0),ivec2(0),dim-1),0).rgb;\\n"
+                      + "  vec3 f=texelFetch(frame,clamp(p+ivec2(1,0),ivec2(0),dim-1),0).rgb;\\n"
+                      + "  vec3 h=texelFetch(frame,clamp(p+ivec2(0,1),ivec2(0),dim-1),0).rgb;\\n"
+                      + "  float ye=dot(e,vec3(0.2126,0.7152,0.0722));\\n"
+                      + "  float darkMask=1.-smoothstep(0.06,0.26,ye);\\n"
+                      + "  // 1. Pure luma-guided 4:2:0 chroma sharpening (Y luma 100% untouched so subtitles stay razor-sharp)\\n"
+                      + "  vec3 yE=rgb2ycc(e); vec3 yB=rgb2ycc(b); vec3 yD=rgb2ycc(d); vec3 yF=rgb2ycc(f); vec3 yH=rgb2ycc(h);\\n"
+                      + "  float cInv=1./(0.03*0.03);\\n"
+                      + "  float lB=exp(-(yB.x-yE.x)*(yB.x-yE.x)*cInv);\\n"
+                      + "  float lD=exp(-(yD.x-yE.x)*(yD.x-yE.x)*cInv);\\n"
+                      + "  float lF=exp(-(yF.x-yE.x)*(yF.x-yE.x)*cInv);\\n"
+                      + "  float lH=exp(-(yH.x-yE.x)*(yH.x-yE.x)*cInv);\\n"
+                      + "  vec2 guidedCC=(yE.yz+yB.yz*lB+yD.yz*lD+yF.yz*lF+yH.yz*lH)/(1.+lB+lD+lF+lH);\\n"
+                      + "  vec2 avgCC=(yB.yz+yD.yz+yF.yz+yH.yz)*0.25;\\n"
+                      + "  vec2 sharpCC=clamp(guidedCC+(guidedCC-avgCC)*0.35,vec2(-0.5),vec2(0.5));\\n"
+                      + "  vec3 recon=ycc2rgb(vec3(yE.x,mix(yE.yz,sharpCC,0.65)));\\n"
+                      + "  // 2. Clean AMD FidelityFX CAS micro-contrast (crisp subtitles & textures, zero halo)\\n"
+                      + "  vec3 mn=min(min(min(d,recon),min(f,b)),h);\\n"
+                      + "  vec3 mx=max(max(max(d,recon),max(f,b)),h);\\n"
+                      + "  vec3 rcpMx=1./max(mx,vec3(1e-5));\\n"
+                      + "  vec3 amp=sqrt(clamp(min(mn,2.-mx)*rcpMx,0.,1.));\\n"
+                      + "  float peak=-1./mix(8.0,5.2,clamp(enhance,0.,1.));\\n"
+                      + "  vec3 w=amp*peak;\\n"
+                      + "  vec3 rcpW=1./(1.+4.*w);\\n"
+                      + "  float shadowGuard=smoothstep(0.03,0.14,ye);\\n"
+                      + "  vec3 sharp=clamp((recon+(b+d+f+h)*w)*rcpW,0.,1.);\\n"
+                      + "  vec3 outCol=mix(recon,sharp,0.40+0.60*shadowGuard);\\n"
+                      + "  // 3. Subtle triangular dither strictly in dark areas to prevent 8-bit banding\\n"
+                      + "  if(darkMask>0.01){\\n"
+                      + "    float n1=hash12(gl_FragCoord.xy);\\n"
+                      + "    float n2=hash12(gl_FragCoord.xy+vec2(17.3,31.7));\\n"
+                      + "    float tri=(n1+n2-1.)/255.;\\n"
+                      + "    outCol=clamp(outCol+tri*(0.65*darkMask),0.,1.);\\n"
+                      + "  }\\n"
+                      + "  pixel=vec4(outCol,1.);\\n"
+                      + "}\\n";''',
+          )
+
+          # Force RGBA8 (disable RGBA16F FBO) and add lastGoodId grace fields for flicker-free zero-copy
+          replace_exact(
+              r_path,
+              '''    private boolean useFloatFbo;
+              private boolean floatFboChecked;
+              private int fbo;''',
+              '''    private boolean useFloatFbo;
+              private boolean floatFboChecked;
+              private String lastGoodId = null;
+              private boolean lastGoodFine = false;
+              private long lastGoodAt = 0L;
+              private int fbo;''',
+          )
+          replace_exact(
+              r_path,
+              '''            String exts = GLES30.glGetString(GLES30.GL_EXTENSIONS);
+                      useFloatFbo = exts != null && (exts.contains("GL_EXT_color_buffer_float") || exts.contains("GL_EXT_color_buffer_half_float"));
+                      floatFboChecked = false;''',
+              '''            useFloatFbo = false;
+                      floatFboChecked = true;
+                      lastGoodId = null;
+                      lastGoodFine = false;
+                      lastGoodAt = 0L;''',
+          )
+
+          # In drawZeroCopyFrame: clear lastGoodId when !restoreActive, and use 450ms grace period on 1-frame marker miss!
+          replace_exact(
+              r_path,
+              '''            if (!restoreActive || tables == null || wantIds == null) {
+                          histValid = false;
+                          EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                          return null;
+                      }''',
+              '''            if (!restoreActive || tables == null || wantIds == null) {
+                          histValid = false;
+                          lastGoodId = null;
+                          lastGoodAt = 0L;
+                          EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                          return null;
+                      }''',
+          )
+
+          replace_exact(
+              r_path,
+              '''            if (probe.issue != null) {
+                          GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                          EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                          return new DrawResult(probe.issue, null, outW, outH, used169Fit, probe.copies);
+                      }
+
+                      String id = probe.id;
+                      boolean fine = probe.fine;
+                      byte[] tableBytes = tables.get(id);
+                      if (tableBytes == null) {
+                          GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                          EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                          return new DrawResult("missing", id, outW, outH, used169Fit);
+                      }''',
+              '''            String id;
+                      boolean fine;
+                      long nowMs = System.currentTimeMillis();
+                      if (probe.issue != null) {
+                          if (lastGoodId != null && (nowMs - lastGoodAt) < 450L && tables.containsKey(lastGoodId)) {
+                              id = lastGoodId;
+                              fine = lastGoodFine;
+                          } else {
+                              lastGoodId = null;
+                              GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                              EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                              return new DrawResult(probe.issue, null, outW, outH, used169Fit, probe.copies);
+                          }
+                      } else {
+                          id = probe.id;
+                          fine = probe.fine;
+                          lastGoodId = id;
+                          lastGoodFine = fine;
+                          lastGoodAt = nowMs;
+                      }
+                      byte[] tableBytes = tables.get(id);
+                      if (tableBytes == null) {
+                          GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                          EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+                          return new DrawResult("missing", id, outW, outH, used169Fit);
+                      }''',
+          )
+
+          # Force runPostAndPresent to always run direct single-pass POST_PASS (no histTex ping-pong)
+          replace_exact(
+              r_path,
+              '        boolean useTemporal = temporal && presentProg != null && histTex[0] != 0 && histTex[1] != 0;',
+              '        boolean useTemporal = false;',
+          )
+
+          replace_exact(
+              r_path,
+              '''        histValid = false;
+                  histTableId = null;''',
+              '''        histValid = false;
+                  histTableId = null;
+                  lastGoodId = null;
+                  lastGoodFine = false;
+                  lastGoodAt = 0L;''',
+          )
+
+          # 4. XingzhiHook.java: remove temporalBtn from floating menu so it's ultra-clean (only enhanceBtn in row 2)
+          h_path = os.path.join(hooks_dir, "XingzhiHook.java")
+          replace_exact(
+              h_path,
+              '''        private Button enhanceBtn;
+                  private Button temporalBtn;''',
+              '        private Button enhanceBtn;',
+          )
+          replace_exact(
+              h_path,
+              '''            LinearLayout gridRow2 = makeRow(act);
+                      boolean enhInit = DouyuPlusConfig.isXingzhiEnhanceEnabled();
+                      enhanceBtn = makeChipBtn(act, enhInit ? "画质：满血" : "画质：原生", "#F2F7F5", Color.parseColor("#154737"));
+                      enhanceBtn.setOnClickListener(v -> {
+                          boolean next = !DouyuPlusConfig.isXingzhiEnhanceEnabled();
+                          DouyuPlusConfig.setEnabled(act, DouyuPlusConfig.KEY_XINGZHI_ENHANCE, next);
+                          enhanceBtn.setText(next ? "画质：满血" : "画质：原生");
+                      });
+                      gridRow2.addView(enhanceBtn, chipLp(act, 0));
+
+                      boolean tmpInit = DouyuPlusConfig.isXingzhiTemporalEnabled();
+                      temporalBtn = makeChipBtn(act, tmpInit ? "降噪：开" : "降噪：关", "#F2F7F5", Color.parseColor("#154737"));
+                      temporalBtn.setOnClickListener(v -> {
+                          boolean next = !DouyuPlusConfig.isXingzhiTemporalEnabled();
+                          DouyuPlusConfig.setEnabled(act, DouyuPlusConfig.KEY_XINGZHI_TEMPORAL, next);
+                          temporalBtn.setText(next ? "降噪：开" : "降噪：关");
+                      });
+                      gridRow2.addView(temporalBtn, chipLp(act, 5));
+                      bodyLayout.addView(gridRow2, rowLp(act));''',
+              '''            boolean enhInit = DouyuPlusConfig.isXingzhiEnhanceEnabled();
+                      enhanceBtn = makeChipBtn(act, enhInit ? "画质增强：开" : "画质增强：关", "#F2F7F5", Color.parseColor("#154737"));
+                      enhanceBtn.setOnClickListener(v -> {
+                          boolean next = !DouyuPlusConfig.isXingzhiEnhanceEnabled();
+                          DouyuPlusConfig.setEnabled(act, DouyuPlusConfig.KEY_XINGZHI_ENHANCE, next);
+                          enhanceBtn.setText(next ? "画质增强：开" : "画质增强：关");
+                      });
+                      bodyLayout.addView(enhanceBtn, btnLp(act));''',
+          )
+
+          print("FIX_FLICKER_BLUR_OK")
+          PYEOF
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -f .github/workflows/batch_patch_douyuplus.yml || true
+          git add -A
+          git commit -m "fix(xingzhi): eliminate zero-copy flicker/glitching and restore crisp subtitles"
+          git push origin main
