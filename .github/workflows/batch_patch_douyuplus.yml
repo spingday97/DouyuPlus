@@ -1,0 +1,338 @@
+name: Batch Patch DouyuPlus
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply code optimizations
+        run: |
+          cat << 'EOF' > /tmp/apply_opt_clean.py
+          import os, sys
+
+          ROOT = sys.argv[1] if len(sys.argv) > 1 else "."
+          PKG = os.path.join(ROOT, "DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus")
+
+          def rep(s, old, new, tag):
+              assert s.count(old) == 1, f"{tag}: {s.count(old)}"
+              return s.replace(old, new, 1)
+
+          def rep_span(s, start, end, new, tag):
+              i = s.find(start)
+              assert i >= 0, f"{tag}: start missing"
+              j = s.find(end, i + len(start))
+              assert j >= 0, f"{tag}: end missing"
+              return s[:i] + new + s[j + len(end):]
+
+          # 1. DouyuPlusConfig.java
+          p = os.path.join(PKG, "DouyuPlusConfig.java")
+          s = open(p, encoding="utf-8").read()
+          s = rep(s, "import android.content.SharedPreferences;\n",
+                  "import android.content.SharedPreferences;\n\nimport java.util.concurrent.ConcurrentHashMap;\n", "c1")
+          s = rep(s, "    private static volatile SharedPreferences sPrefs;\n",
+                  "    private static volatile SharedPreferences sPrefs;\n"
+                  "    private static final ConcurrentHashMap<String, Boolean> sBoolCache = new ConcurrentHashMap<>();\n", "c2")
+          s = rep_span(s, "    public static boolean isEnabled(String key, boolean defValue) {",
+                       "            prefs.edit().putBoolean(key, value).apply();\n        }\n    }",
+          """    public static boolean isEnabled(String key, boolean defValue) {
+                  Boolean cached = sBoolCache.get(key);
+                  if (cached != null) return cached;
+                  SharedPreferences prefs = getPrefs(null);
+                  if (prefs == null) return defValue;
+                  boolean val = prefs.getBoolean(key, defValue);
+                  sBoolCache.put(key, val);
+                  return val;
+              }
+
+              public static boolean isEnabled(Context context, String key, boolean defValue) {
+                  Boolean cached = sBoolCache.get(key);
+                  if (cached != null) return cached;
+                  SharedPreferences prefs = getPrefs(context);
+                  if (prefs == null) return defValue;
+                  boolean val = prefs.getBoolean(key, defValue);
+                  sBoolCache.put(key, val);
+                  return val;
+              }
+
+              public static void setEnabled(Context context, String key, boolean value) {
+                  sBoolCache.put(key, value);
+                  SharedPreferences prefs = getPrefs(context);
+                  if (prefs != null) {
+                      prefs.edit().putBoolean(key, value).apply();
+                  }
+              }""", "c3")
+          open(p, "w", encoding="utf-8").write(s)
+
+          # 2. HookEntry.java
+          p = os.path.join(PKG, "HookEntry.java")
+          s = open(p, encoding="utf-8").read()
+          s = rep_span(s, "        // 1. 平板/大屏宽屏与横屏强制解锁",
+                       "            TestRunner.init(lpparam);\n        }",
+          """        // 1. 首屏/启动关键 Hook 保持同步挂载
+                  if (DouyuPlusConfig.isPadModeEnabled()) PadModeHook.hook(lpparam);
+                  if (DouyuPlusConfig.isAdBlockEnabled()) AdBlockHook.hook(lpparam);
+                  HomeTabHook.hook(lpparam);
+                  DisableUpdateHook.hook(lpparam);
+
+                  // 2. 直播间/弹幕/画质类 Hook 移至后台线程异步挂载，降低冷启动阻塞
+                  Thread lazyHookThread = new Thread(() -> {
+                      try {
+                          if (DouyuPlusConfig.isAddOneNoCdEnabled()) AddOneHook.hook(lpparam);
+                          if (DouyuPlusConfig.isDanmuSuffixEnabled()) DanmuSuffixHook.hook(lpparam);
+                          if (DouyuPlusConfig.isDanmuCleanEnabled()) DanmuCleanHook.hook(lpparam);
+                          if (DouyuPlusConfig.isDanmuMergeEnabled()) DanmuMergeHook.hook(lpparam);
+                          if (DouyuPlusConfig.isAiStrengthenEnabled()) AiStrengthenHook.hook(lpparam);
+                          AutoQualityHook.hook(lpparam);
+                          if (DouyuPlusConfig.isXingzhiEnabled()) XingzhiHook.hook(lpparam);
+                          if (DouyuPlusConfig.isDebugModeEnabled()) TestRunner.init(lpparam);
+                          Log.i(TAG, "Lazy room/player hooks initialized");
+                      } catch (Throwable t) {
+                          Log.e(TAG, "Lazy hook initialization failed", t);
+                      }
+                  }, "DouyuPlus-LazyHooks");
+                  lazyHookThread.setDaemon(true);
+                  lazyHookThread.start();""", "h1")
+          open(p, "w", encoding="utf-8").write(s)
+
+          # 3. XingzhiRenderer.java
+          p = os.path.join(PKG, "hooks/XingzhiRenderer.java")
+          s = open(p, encoding="utf-8").read()
+          s = rep(s, "    private boolean initialized = false;\n",
+                  "    private boolean initialized = false;\n"
+                  "    private boolean contextCurrent = false;\n"
+                  "    private boolean hasShaderOverride = false;\n", "r1")
+          s = rep(s, "            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;\n",
+                  "            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;\n"
+                  "            contextCurrent = true;\n", "r2")
+          s = rep(s, "            activeInset = snap.inset;\n            if (snap.hasShaderOverride) {",
+                  "            activeInset = snap.inset;\n            hasShaderOverride = false;\n            if (snap.hasShaderOverride) {", "r3")
+          s = rep(s, "Log.i(TAG, \"Loaded hot-updated Xingzhi shader v\" + snap.version);",
+                  "hasShaderOverride = true;\n                    Log.i(TAG, \"Loaded hot-updated Xingzhi shader v\" + snap.version);", "r4")
+          s = rep(s, "        try {\n            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE",
+                  "        try {\n            contextCurrent = false;\n            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE", "r5")
+          s = rep(s, "            } else {\n                currentSurface = surfaceTexture;\n            }",
+                  "            } else {\n                contextCurrent = true;\n                currentSurface = surfaceTexture;\n            }", "r6")
+          s = rep_span(s, "    private ProbeOutcome probeMarker(float ax, float ay, float aw, float ah,",
+                       "        markerBuf.rewind();\n        markerBuf.get(rowBytes);",
+          """    private void sampleMarkerFromBitmap(Bitmap source, int bw, int bh,
+                                                  float ax, float ay, float aw, float ah) {
+                  final int maxX = bw - 1, maxY = bh - 1;
+                  final float inv80 = 1f / 80f, inv45 = 1f / 45f;
+                  final int py0 = Math.max(0, Math.min(maxY, (int) Math.floor(ay + ah * (0.5f - 0.19f) * inv45)));
+                  final int py1 = Math.max(0, Math.min(maxY, (int) Math.floor(ay + ah * 0.5f * inv45)));
+                  final int py2 = Math.max(0, Math.min(maxY, (int) Math.floor(ay + ah * (0.5f + 0.19f) * inv45)));
+                  for (int x = 0; x < 80; x++) {
+                      float fx = x + 0.5f;
+                      int px0 = Math.max(0, Math.min(maxX, (int) Math.floor(ax + aw * (fx - 0.19f) * inv80)));
+                      int px1 = Math.max(0, Math.min(maxX, (int) Math.floor(ax + aw * fx * inv80)));
+                      int px2 = Math.max(0, Math.min(maxX, (int) Math.floor(ax + aw * (fx + 0.19f) * inv80)));
+                      int r = 0, g = 0, b = 0, c;
+                      c = source.getPixel(px0, py0); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+                      c = source.getPixel(px1, py0); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+                      c = source.getPixel(px2, py0); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+                      c = source.getPixel(px0, py1); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+                      c = source.getPixel(px1, py1); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+                      c = source.getPixel(px2, py1); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+                      c = source.getPixel(px0, py2); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+                      c = source.getPixel(px1, py2); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+                      c = source.getPixel(px2, py2); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+                      int idx = x * 4;
+                      rowBytes[idx] = (byte) ((r + 4) / 9);
+                      rowBytes[idx + 1] = (byte) ((g + 4) / 9);
+                      rowBytes[idx + 2] = (byte) ((b + 4) / 9);
+                      rowBytes[idx + 3] = (byte) 255;
+                  }
+              }
+
+              private ProbeOutcome probeMarker(Bitmap source, int bw, int bh,
+                                               float ax, float ay, float aw, float ah,
+                                               Map<String, byte[]> tables, Set<String> wantIds, String sessionKey) {
+                  if (!hasShaderOverride && source != null) {
+                      sampleMarkerFromBitmap(source, bw, bh, ax, ay, aw, ah);
+                  } else {
+                      GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+                      GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                              GLES30.GL_TEXTURE_2D, markerTex, 0);
+                      GLES30.glViewport(0, 0, 80, 1);
+                      GLES30.glUseProgram(sampleProg.program);
+                      GLES30.glUniform2f(sampleProg.uSize, 80f, 1f);
+                      GLES30.glUniform4f(sampleProg.uArea, ax, ay, aw, ah);
+                      if (sampleProg.uSplit >= 0) GLES30.glUniform1f(sampleProg.uSplit, 0f);
+                      if (sampleProg.uInset >= 0) GLES30.glUniform1f(sampleProg.uInset, 0f);
+                      if (sampleProg.uAdjust >= 0) GLES30.glUniform3f(sampleProg.uAdjust, 0f, 0f, 0f);
+                      if (sampleProg.uPreserve >= 0) GLES30.glUniform1f(sampleProg.uPreserve, 0f);
+                      GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                      GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                      GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+                      markerBuf.rewind();
+                      GLES30.glReadPixels(0, 0, 80, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, markerBuf);
+                      markerBuf.rewind();
+                      markerBuf.get(rowBytes);
+                  }""", "r7")
+          s = rep_span(s, "        try {\n            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {",
+                       "                return new DrawResult(\"missing\", id, outW, outH, used169Fit);\n            }",
+          """        try {
+                      int bw = source.getWidth(), bh = source.getHeight();
+                      if (bw <= 0 || bh <= 0) return new DrawResult("error", null, 0, 0);
+                      float ax = cropX * bw, ay = cropY * bh, aw = cropW * bw, ah = cropH * bh;
+                      boolean uploaded = false;
+                      if (hasShaderOverride) {
+                          if (!contextCurrent) {
+                              if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext))
+                                  return new DrawResult("error", null, 0, 0);
+                              contextCurrent = true;
+                          }
+                          GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                          GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                          if (bw == sourceW && bh == sourceH) GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, source);
+                          else { GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0); sourceW = bw; sourceH = bh; }
+                          uploaded = true;
+                      }
+                      boolean used169Fit = false;
+                      ProbeOutcome probe = probeMarker(source, bw, bh, ax, ay, aw, ah, tables, wantIds, sessionKey);
+                      if ("marker".equals(probe.issue)) {
+                          float ratio = (float) bw / bh, target = 16f / 9f;
+                          if (Math.abs(ratio - target) > 0.03f) {
+                              float fx = 0f, fy = 0f, fw = 1f, fh = 1f;
+                              if (ratio > target) { fw = target / ratio; fx = (1f - fw) * 0.5f; }
+                              else { fh = ratio / target; fy = (1f - fh) * 0.5f; }
+                              float fax = (fx + cropX * fw) * bw, fay = (fy + cropY * fh) * bh;
+                              float faw = (cropW * fw) * bw, fah = (cropH * fh) * bh;
+                              ProbeOutcome alt = probeMarker(source, bw, bh, fax, fay, faw, fah, tables, wantIds, sessionKey);
+                              if (alt.issue == null || alt.detected) {
+                                  probe = alt; ax = fax; ay = fay; aw = faw; ah = fah; used169Fit = true;
+                              }
+                          }
+                      }
+                      int outW = Math.round(aw), outH = Math.round(ah);
+                      if (probe.issue == null && probe.id != null && regions != null) {
+                          float[] known = regions.get(probe.id);
+                          if (known != null && known.length >= 4 && (
+                                  Math.abs(known[0] - cropX) > 0.000001f || Math.abs(known[1] - cropY) > 0.000001f
+                                  || Math.abs(known[2] - cropW) > 0.000001f || Math.abs(known[3] - cropH) > 0.000001f)) {
+                              if (uploaded) GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                              return new DrawResult("region", probe.id, outW, outH, used169Fit);
+                          }
+                      }
+                      if (probe.issue != null) {
+                          if (uploaded) GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                          return new DrawResult(probe.issue, null, outW, outH, used169Fit, probe.copies);
+                      }
+                      String id = probe.id;
+                      boolean fine = probe.fine;
+                      byte[] tableBytes = tables.get(id);
+                      if (tableBytes == null) {
+                          if (uploaded) GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                          return new DrawResult("missing", id, outW, outH, used169Fit);
+                      }
+                      if (!contextCurrent) {
+                          if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext))
+                              return new DrawResult("error", null, 0, 0);
+                          contextCurrent = true;
+                      }
+                      if (!uploaded) {
+                          GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                          GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+                          if (bw == sourceW && bh == sourceH) GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, source);
+                          else { GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0); sourceW = bw; sourceH = bh; }
+                      }""", "r8")
+          s = rep(s, "        } catch (Throwable t) {\n            Log.w(TAG, \"draw error\", t);",
+                  "        } catch (Throwable t) {\n            contextCurrent = false;\n            Log.w(TAG, \"draw error\", t);", "r9")
+          s = rep(s, "        initialized = false;\n        currentSurface = null;",
+                  "        initialized = false;\n        contextCurrent = false;\n        hasShaderOverride = false;\n        currentSurface = null;", "r10")
+          open(p, "w", encoding="utf-8").write(s)
+
+          # 4. XingzhiHook.java
+          p = os.path.join(PKG, "hooks/XingzhiHook.java")
+          s = open(p, encoding="utf-8").read()
+          s = rep(s, "import android.view.Gravity;\n", "import android.view.Choreographer;\nimport android.view.Gravity;\n", "k1")
+          s = rep(s, "        private volatile int glBusySlot = -1;\n",
+                  "        private volatile int glBusySlot = -1;\n"
+                  "        private volatile boolean vsyncScheduled = false;\n"
+                  "        private long lastPosCheckAt = 0L;\n"
+                  "        private volatile boolean uiRestoredVisible = false;\n"
+                  "        private volatile String lastUiTitle = \"\";\n", "k2")
+          s = rep_span(s, "        private final Runnable frameTicker = new Runnable() {",
+                       "                sMain.postDelayed(this, 16);\n            }\n        };",
+          """        private final Choreographer.FrameCallback vsyncCallback = new Choreographer.FrameCallback() {
+                      @Override
+                      public void doFrame(long frameTimeNanos) {
+                          vsyncScheduled = false;
+                          if (detached || paused) return;
+                          long now = System.currentTimeMillis();
+                          if (auth != null && hasCrop && now < goodUntil
+                                  && trackedVideoView != null && overlayView != null) {
+                              if (now - lastPosCheckAt >= 500L) {
+                                  lastPosCheckAt = now;
+                                  positionOverlay();
+                              }
+                              if (renderer.isInitialized()) captureAndDraw();
+                          }
+                          scheduleNextFrame();
+                      }
+                  };
+
+                  private final Runnable frameTicker = new Runnable() {
+                      @Override
+                      public void run() { scheduleNextFrame(); }
+                  };
+
+                  private void scheduleNextFrame() {
+                      if (detached || paused || vsyncScheduled) return;
+                      vsyncScheduled = true;
+                      Choreographer.getInstance().postFrameCallback(vsyncCallback);
+                  }
+
+                  private void stopFrameLoop() {
+                      vsyncScheduled = false;
+                      sMain.removeCallbacks(frameTicker);
+                      try { Choreographer.getInstance().removeFrameCallback(vsyncCallback); } catch (Throwable ignored) {}
+                  }""", "k3")
+          s = rep(s, "        void pauseCapture() {\n            paused = true;",
+                  "        void pauseCapture() {\n            paused = true;\n            uiRestoredVisible = false;\n            lastUiTitle = \"\";\n            lastPosCheckAt = 0L;\n            stopFrameLoop();", "k4")
+          s = rep(s, "            nextPollAt = 0;\n            sMain.removeCallbacks(frameTicker);",
+                  "            nextPollAt = 0;\n            lastPosCheckAt = 0L;\n            stopFrameLoop();", "k5")
+          s = rep_span(s, "                    final String sizeStr = info.width + \" × \" + info.height;",
+                       "                            say(\"只还原视频区域 · \" + sizeStr, true);\n                        }\n                    });",
+          """                    final String sizeStr = info.width + " × " + info.height;
+                              final String wantTitle = !TextUtils.isEmpty(sk) ? "本地还原" : "已还原";
+                              if (!uiRestoredVisible || !active || !wantTitle.equals(lastUiTitle) || !sizeStr.equals(lastSize) || gapMasked) {
+                                  sMain.post(() -> {
+                                      if (detached || overlayView == null) return;
+                                      if (overlayView.getAlpha() < 1f) {
+                                          overlayView.setAlpha(1f);
+                                          lastPosCheckAt = System.currentTimeMillis();
+                                          positionOverlay();
+                                      }
+                                      uiRestoredVisible = true;
+                                      if (coverView != null) uncover();
+                                      if (!active) { active = true; setCollapsed(true); }
+                                      updatePanelAppearance();
+                                      if (!wantTitle.equals(lastUiTitle)) { lastUiTitle = wantTitle; setTitle(wantTitle); }
+                                      if (!sizeStr.equals(lastSize)) { lastSize = sizeStr; say("只还原视频区域 · " + sizeStr, true); }
+                                  });
+                              }""", "k6")
+          s = rep(s, "                    if (gap(info.issue, now)) return;\n                    lastSize = \"\";",
+                  "                    if (gap(info.issue, now)) return;\n                    uiRestoredVisible = false;\n                    lastUiTitle = \"\";\n                    lastSize = \"\";", "k7")
+          s = rep(s, "        private void clearOverlay() {\n            if (overlayView != null) overlayView.setAlpha(0f);",
+                  "        private void clearOverlay() {\n            uiRestoredVisible = false;\n            lastUiTitle = \"\";\n            if (overlayView != null) overlayView.setAlpha(0f);", "k8")
+          s = rep(s, "            sMain.removeCallbacks(pollTicker);\n            sMain.removeCallbacks(frameTicker);",
+                  "            sMain.removeCallbacks(pollTicker);\n            stopFrameLoop();", "k9")
+          open(p, "w", encoding="utf-8").write(s)
+          EOF
+          python3 /tmp/apply_opt_clean.py .
+          git status --short
+          git rm -f .github/workflows/batch_patch_douyuplus.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "perf(core,xingzhi): eliminate glReadPixels stall, VSync frame pacing, lock-free config cache & async room hooks"
+          git push origin main
