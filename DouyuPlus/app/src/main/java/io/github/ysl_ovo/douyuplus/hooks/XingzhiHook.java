@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -80,6 +81,11 @@ public class XingzhiHook {
     private static volatile ClassLoader sClassLoader;
 
     private static Session sSession;
+    private static volatile boolean sInTargetRoom = false;
+
+    public static boolean isInXingzhiRoom() {
+        return sInTargetRoom && DouyuPlusConfig.isXingzhiEnabled();
+    }
 
     public static void hook(final XC_LoadPackage.LoadPackageParam lpparam) {
         sClassLoader = lpparam.classLoader;
@@ -197,6 +203,7 @@ public class XingzhiHook {
             rid = resolveGlobalRoomId(act);
         }
         if (TARGET_RID.equals(rid)) {
+            sInTargetRoom = true;
             if (sSession != null && sSession.isFor(act)) {
                 sSession.resumeCapture();
                 return;
@@ -208,6 +215,7 @@ public class XingzhiHook {
             sSession = new Session(act);
             sSession.attachPanel();
         } else {
+            sInTargetRoom = false;
             if (sSession != null && sSession.isFor(act)) {
                 sSession.detach();
                 sSession = null;
@@ -267,6 +275,9 @@ public class XingzhiHook {
 
         private volatile float cropX = 0f, cropY = 0f, cropW = 0f, cropH = 0f;
         private volatile boolean hasCrop = false;
+        private volatile boolean use169Fit = true;
+        private volatile int markerMissStreak = 0;
+        private volatile int lastFitW = 0, lastFitH = 0;
 
         private final Set<String> wantIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
         private final Map<String, byte[]> tables = Collections.synchronizedMap(
@@ -284,6 +295,7 @@ public class XingzhiHook {
                 if (goodUntil > 0 && System.currentTimeMillis() >= goodUntil) {
                     clearOverlay();
                 }
+                updatePanelAppearance();
                 if (!paused) {
                     maybePoll();
                     if (hasCrop && System.currentTimeMillis() < goodUntil) {
@@ -306,7 +318,7 @@ public class XingzhiHook {
                         && trackedVideoView != null && overlayView != null && renderer.isInitialized()) {
                     captureAndDraw();
                 }
-                sMain.postDelayed(this, 20);
+                sMain.postDelayed(this, 33);
             }
         };
 
@@ -529,6 +541,37 @@ public class XingzhiHook {
                     panelRoot.setLayoutParams(lp);
                 }
             }
+            updatePanelAppearance();
+        }
+
+        private void updatePanelAppearance() {
+            if (detached || panelRoot == null) return;
+            Activity act = actRef.get();
+            boolean inPip = act != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && act.isInPictureInPictureMode();
+            int wantVis = inPip ? View.GONE : View.VISIBLE;
+            if (panelRoot.getVisibility() != wantVis) {
+                panelRoot.setVisibility(wantVis);
+            }
+            float wantAlpha = (collapsed && active) ? 0.32f : 1.0f;
+            if (Math.abs(panelRoot.getAlpha() - wantAlpha) > 0.01f) {
+                panelRoot.setAlpha(wantAlpha);
+            }
+        }
+
+        private float[] effectiveCrop(int vw, int vh) {
+            float fx = 0f, fy = 0f, fw = 1f, fh = 1f;
+            if (use169Fit && vw > 0 && vh > 0) {
+                float ratio = (float) vw / vh;
+                float target = 16f / 9f;
+                if (ratio > target + 0.03f) {
+                    fw = target / ratio;
+                    fx = (1f - fw) * 0.5f;
+                } else if (ratio < target - 0.03f) {
+                    fh = ratio / target;
+                    fy = (1f - fh) * 0.5f;
+                }
+            }
+            return new float[]{fx + cropX * fw, fy + cropY * fh, cropW * fw, cropH * fh};
         }
 
         private void say(final String msg, final boolean ok) {
@@ -775,10 +818,17 @@ public class XingzhiHook {
             trackedVideoView.getLocationInWindow(vLoc);
             parent.getLocationInWindow(pLoc);
 
-            int left = (vLoc[0] - pLoc[0]) + Math.round(cropX * vw);
-            int top = (vLoc[1] - pLoc[1]) + Math.round(cropY * vh);
-            int w = Math.max(1, Math.round(cropW * vw));
-            int h = Math.max(1, Math.round(cropH * vh));
+            if (vw != lastFitW || vh != lastFitH) {
+                lastFitW = vw;
+                lastFitH = vh;
+                use169Fit = true;
+                markerMissStreak = 0;
+            }
+            float[] ec = effectiveCrop(vw, vh);
+            int left = (vLoc[0] - pLoc[0]) + Math.round(ec[0] * vw);
+            int top = (vLoc[1] - pLoc[1]) + Math.round(ec[1] * vh);
+            int w = Math.max(1, Math.round(ec[2] * vw));
+            int h = Math.max(1, Math.round(ec[3] * vh));
 
             ViewGroup.LayoutParams rawLp = overlayView.getLayoutParams();
             if (rawLp instanceof ViewGroup.MarginLayoutParams) {
@@ -801,13 +851,15 @@ public class XingzhiHook {
 
             int targetW = vw;
             int targetH = vh;
-            // 按原画 1920 宽抓取 Surface 原始缓冲，避免竖屏降采样导致瓦片边缘串色和同步条模糊
+            // 按裁剪比例自适应抓取分辨率（1280..1920），兼顾低功耗与瓦片边缘清晰度
+            int desiredW = Math.min(1920, Math.max(1280, Math.round(960f / Math.max(0.25f, cropW))));
             if (vw >= vh) {
-                targetW = 1920;
-                targetH = Math.max(1, Math.round(1920f * vh / vw));
-            } else if (targetH < 1080) {
-                targetH = 1080;
-                targetW = Math.max(1, Math.round(1080f * vw / vh));
+                targetW = desiredW;
+                targetH = Math.max(1, Math.round((float) desiredW * vh / vw));
+            } else {
+                int desiredH = Math.min(1080, Math.max(720, Math.round(540f / Math.max(0.25f, cropH))));
+                targetH = desiredH;
+                targetW = Math.max(1, Math.round((float) desiredH * vw / vh));
             }
             if (captureBitmap == null || captureBitmap.isRecycled()
                     || captureBitmap.getWidth() != targetW || captureBitmap.getHeight() != targetH) {
@@ -857,8 +909,10 @@ public class XingzhiHook {
             try {
                 if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
                 wantIds.clear();
-                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds);
+                float[] ec = effectiveCrop(bmp.getWidth(), bmp.getHeight());
+                XingzhiRenderer.DrawResult info = renderer.draw(bmp, ec[0], ec[1], ec[2], ec[3], tables, wantIds);
                 if (info.issue == null) {
+                    markerMissStreak = 0;
                     lastOkAt = System.currentTimeMillis();
                     sMain.post(() -> {
                         if (detached || overlayView == null) return;
@@ -867,9 +921,10 @@ public class XingzhiHook {
                             positionOverlay();
                         }
                         if (!active) {
-                            setCollapsed(true);
                             active = true;
+                            setCollapsed(true);
                         }
+                        updatePanelAppearance();
                         setTitle("已还原");
                         say("只还原视频区域 · " + info.width + " × " + info.height, true);
                     });
@@ -877,6 +932,14 @@ public class XingzhiHook {
                     setTitle("同步中");
                     sMain.post(this::maybePoll);
                 } else {
+                    if ("marker".equals(info.issue)) {
+                        float ratio = (float) bmp.getWidth() / Math.max(1, bmp.getHeight());
+                        if (Math.abs(ratio - (16f / 9f)) > 0.03f && ++markerMissStreak >= 4) {
+                            markerMissStreak = 0;
+                            use169Fit = !use169Fit;
+                            sMain.post(this::positionOverlay);
+                        }
+                    }
                     sMain.post(() -> {
                         if (detached) return;
                         if (overlayView != null) overlayView.setAlpha(0f);
@@ -966,6 +1029,7 @@ public class XingzhiHook {
 
         void detach() {
             detached = true;
+            if (sSession == this) sInTargetRoom = false;
             sMain.removeCallbacks(pollTicker);
             sMain.removeCallbacks(frameTicker);
             detachVideoListener();

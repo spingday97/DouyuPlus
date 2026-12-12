@@ -278,7 +278,7 @@ public class AiStrengthenHook {
                 XposedHelpers.findAndHookMethod(videoFrameCls, "getEnhandceEnable", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                        if (!sUserManuallyDisabled && DouyuPlusConfig.isAiStrengthenEnabled()) {
+                        if (!sUserManuallyDisabled && DouyuPlusConfig.isAiStrengthenEnabled() && !XingzhiHook.isInXingzhiRoom()) {
                             param.setResult(true);
                         } else {
                             param.setResult(false);
@@ -350,7 +350,11 @@ public class AiStrengthenHook {
                     sCurrentPlayerRender = new WeakReference<>(param.thisObject);
                     boolean enable = (Boolean) param.args[0];
                     // 斗鱼官方逻辑在 2K 或切流时若试图关闭画质增强，强制纠正为 true
-                    if (!sUserManuallyDisabled && DouyuPlusConfig.isAiStrengthenEnabled() && !enable) {
+                    if (XingzhiHook.isInXingzhiRoom() && enable) {
+                        param.args[0] = false;
+                        enable = false;
+                        Log.i(TAG, "DYPlayerRenderImpl.setEnableVideoEnhance(true) bypassed for Xingzhi room");
+                    } else if (!sUserManuallyDisabled && DouyuPlusConfig.isAiStrengthenEnabled() && !enable) {
                         param.args[0] = true;
                         enable = true;
                         Log.i(TAG, "DYPlayerRenderImpl.setEnableVideoEnhance(false) overridden -> true");
@@ -363,7 +367,7 @@ public class AiStrengthenHook {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                     sCurrentPlayerRender = new WeakReference<>(param.thisObject);
-                    if (sUserManuallyDisabled || !DouyuPlusConfig.isAiStrengthenEnabled()) {
+                    if (sUserManuallyDisabled || !DouyuPlusConfig.isAiStrengthenEnabled() || XingzhiHook.isInXingzhiRoom()) {
                         return;
                     }
                     Object enhanceRender = XposedHelpers.getObjectField(param.thisObject, "m_enhanceRender");
