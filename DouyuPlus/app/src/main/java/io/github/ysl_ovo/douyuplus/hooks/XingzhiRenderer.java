@@ -21,7 +21,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * OpenGL ES 3.0 实时画面还原渲染器（1:1 移植自星织 2.0.5 WebGL 2 Shader）。
+ * OpenGL ES 3.0 实时画面还原渲染器（1:1 移植自星织 2.0.7 WebGL 2 Shader）。
  */
 public class XingzhiRenderer {
     private static final String TAG = "DouyuPlus_XingzhiGL";
@@ -100,7 +100,9 @@ public class XingzhiRenderer {
             + "  vec2 d=min(q,1.-q)*tile;\n"
             + "  if(g>0. && min(d.x,d.y)<g){\n"
             + "    vec2 adj=clamp(block+sign(q-0.5),vec2(0.),grid-1.);\n"
-            + "    vec2 blend=0.5*max(vec2(0.),1.-d/g)*abs(adj-block);\n"
+            + "    vec2 t=min(vec2(1.),d/g);\n"
+            + "    vec2 blend=0.5*(1.-t)*abs(adj-block);\n"
+            + "    if(preserve>0.) blend*=1.+t*(1.-t)*(1.+2.*t);\n"
             + "    vec3 inside=c;\n"
             + "    float delta=0.;\n"
             + "    if(blend.x>0.){\n"
@@ -116,7 +118,7 @@ public class XingzhiRenderer {
             + "    }\n"
             + "    if(preserve>0.){\n"
             + "      vec3 nearEdge=restoreTile(block,q,tile,min(g,1.05));\n"
-            + "      float weight=max(smoothstep(0.055,0.18,delta),smoothstep(0.11,0.28,contrast(nearEdge,c)));\n"
+            + "      float weight=max(smoothstep(0.065,0.16,delta),smoothstep(0.22,0.32,contrast(nearEdge,c)));\n"
             + "      c=mix(c,nearEdge,0.96*weight);\n"
             + "    }\n"
             + "  }\n"
@@ -262,7 +264,6 @@ public class XingzhiRenderer {
             if (eglSurface != EGL14.EGL_NO_SURFACE) {
                 EGL14.eglDestroySurface(eglDisplay, eglSurface);
                 eglSurface = EGL14.EGL_NO_SURFACE;
-        eglConfig = null;
             }
             int[] surfAttribs = {EGL14.EGL_NONE};
             eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surfaceTexture, surfAttribs, 0);
@@ -295,6 +296,7 @@ public class XingzhiRenderer {
         markerBuf.rewind();
         markerBuf.get(rowBytes);
 
+        wantIds.clear();
         List<byte[]> codes = new ArrayList<>(2);
         boolean detected = false;
         for (int half = 0; half < 2; half++) {
@@ -323,7 +325,9 @@ public class XingzhiRenderer {
 
         ProbeOutcome out = new ProbeOutcome();
         out.detected = detected;
-        if (codes.isEmpty()) {
+        if (wantIds.size() > 1) {
+            out.issue = "conflict";
+        } else if (codes.isEmpty()) {
             out.issue = detected ? "missing" : "marker";
         } else if (codes.size() == 2 && !Arrays.equals(codes.get(0), codes.get(1))) {
             out.issue = "marker";
@@ -342,6 +346,12 @@ public class XingzhiRenderer {
 
     public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,
                            Map<String, byte[]> tables, Set<String> wantIds, boolean preserve) {
+        return draw(source, cropX, cropY, cropW, cropH, tables, wantIds, preserve, null);
+    }
+
+    public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,
+                           Map<String, byte[]> tables, Set<String> wantIds, boolean preserve,
+                           Map<String, float[]> regions) {
         if (!initialized || source == null || source.isRecycled()) {
             return new DrawResult("error", null, 0, 0);
         }
@@ -391,27 +401,30 @@ public class XingzhiRenderer {
 
             int outW = Math.round(aw);
             int outH = Math.round(ah);
+            if (probe.issue == null && probe.id != null && regions != null) {
+                float[] known = regions.get(probe.id);
+                if (known != null && known.length >= 4 && (
+                        Math.abs(known[0] - cropX) > 0.000001f
+                        || Math.abs(known[1] - cropY) > 0.000001f
+                        || Math.abs(known[2] - cropW) > 0.000001f
+                        || Math.abs(known[3] - cropH) > 0.000001f)) {
+                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                    return new DrawResult("region", probe.id, outW, outH, used169Fit);
+                }
+            }
+            if (probe.issue != null) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                return new DrawResult(probe.issue, null, outW, outH, used169Fit);
+            }
             String id = probe.id;
             boolean fine = probe.fine;
-            String transientIssue = probe.issue;
-            if (transientIssue != null) {
-                if (lastValidId != null && tables.containsKey(lastValidId)
-                        && System.currentTimeMillis() - lastValidAt < 1500L) {
-                    id = lastValidId;
-                    fine = lastValidFine;
-                } else {
-                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-                    return new DrawResult(transientIssue, null, outW, outH, used169Fit);
-                }
-            } else {
-                lastValidId = id;
-                lastValidFine = fine;
-                lastValidAt = System.currentTimeMillis();
-            }
+            lastValidId = id;
+            lastValidFine = fine;
+            lastValidAt = System.currentTimeMillis();
             byte[] tableBytes = tables.get(id);
             if (tableBytes == null) {
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-                return new DrawResult("missing", id, outW, outH);
+                return new DrawResult("missing", id, outW, outH, used169Fit);
             }
 
             if (!id.equals(uploadedTableId)) {
@@ -473,6 +486,7 @@ public class XingzhiRenderer {
         eglDisplay = EGL14.EGL_NO_DISPLAY;
         eglContext = EGL14.EGL_NO_CONTEXT;
         eglSurface = EGL14.EGL_NO_SURFACE;
+        eglConfig = null;
         sampleProg = null;
         displayProg = null;
     }

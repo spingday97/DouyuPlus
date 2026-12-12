@@ -75,6 +75,7 @@ public class XingzhiHook {
     private static final String TAG = "DouyuPlus_Xingzhi";
     private static final String TARGET_RID = "11921577";
     private static final String OVERLAY_TAG = "xingzhi_overlay";
+    private static final String COVER_TAG = "xingzhi_cover";
     private static final String PANEL_TAG = "xingzhi_panel";
     private static final String[] ENDPOINTS = {
             "https://bc.qxdev.top/xingzhi/v2/",
@@ -88,6 +89,7 @@ public class XingzhiHook {
 
     private static Session sSession;
     private static volatile boolean sInTargetRoom = false;
+    private static volatile long sPreferOriginUntil = 0L;
 
     public static boolean isInXingzhiRoom() {
         return sInTargetRoom && DouyuPlusConfig.isXingzhiEnabled();
@@ -271,9 +273,11 @@ public class XingzhiHook {
         private Button lockBtn;
         private Button sharpnessBtn;
         private TextView stateTv;
+        private TextView diagTv;
         private volatile boolean preserveDetail = true;
 
         private TextureView overlayView;
+        private TextView coverView;
         private View trackedVideoView;
         private View.OnLayoutChangeListener videoLayoutListener;
 
@@ -308,6 +312,15 @@ public class XingzhiHook {
         private volatile int attempts = 0;
         private volatile long retryAt = 0L;
         private volatile int fastRetry = 0;
+        private volatile String missingKey = "";
+        private volatile long missingUntil = 0L;
+        private volatile long gapSince = 0L;
+        private volatile String lastReason = "";
+        private volatile boolean gapMasked = false;
+        private volatile long currentSince = 0L;
+        private volatile long period = 2000L;
+        private volatile long roundTrip = 300L;
+        private volatile String lastSize = "";
 
         private final Set<String> wantIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
         private final Map<String, float[]> regions = new ConcurrentHashMap<>();
@@ -557,8 +570,17 @@ public class XingzhiHook {
             slp.topMargin = dp(act, 6);
             bodyLayout.addView(stateTv, slp);
 
+            diagTv = new TextView(act);
+            diagTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            diagTv.setTextColor(Color.parseColor("#48645D"));
+            diagTv.setVisibility(View.GONE);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlp.topMargin = dp(act, 3);
+            bodyLayout.addView(diagTv, dlp);
+
             TextView verTv = new TextView(act);
-            verTv.setText("星织 2.0.5");
+            verTv.setText("星织 2.0.7");
             verTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
             verTv.setTextColor(Color.parseColor("#637871"));
             LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
@@ -738,7 +760,124 @@ public class XingzhiHook {
             sMain.post(this::positionOverlay);
         }
 
+        private long planNextPoll(long now) {
+            List<String> fList = !TextUtils.isEmpty(currentId) ? following.get(currentId) : null;
+            int ahead = 0;
+            if (fList != null) {
+                for (String id : fList) {
+                    if (tables.containsKey(id)) ahead++;
+                }
+            }
+            if (ahead >= 2) return now + 2250L;
+            if (ahead == 1) return now + 1200L;
+            if (currentSince == 0L) return now + 600L;
+            long left = currentSince + period - now;
+            if (left > 300L) return now + Math.max(250L, left - roundTrip - 250L);
+            return now + (left < -1000L ? 850L : 350L);
+        }
+
+        private static String reasonText(String code) {
+            if ("conflict".equals(code)) return "同步标记冲突";
+            if ("marker".equals(code)) return "未读到同步条";
+            if ("missing".equals(code)) return "等待还原数据";
+            if ("region".equals(code)) return "视频区域变化";
+            if ("switch".equals(code)) return "播放器切换";
+            if ("gpu".equals(code)) return "等待显卡";
+            return "画面同步";
+        }
+
+        private boolean gap(String code, long now) {
+            if (lastOkAt == 0L || now >= goodUntil || auth == null || !active) return false;
+            if (gapSince == 0L) {
+                gapSince = lastOkAt;
+                lastReason = reasonText(code);
+            }
+            long elapsed = now - gapSince;
+            if (elapsed > 180L) setTitle("同步中");
+            if (elapsed >= 4000L && !gapMasked) {
+                gapMasked = true;
+                final String msg = lastReason + "，正在重新同步。";
+                sMain.post(() -> {
+                    showCover(Color.BLACK, "");
+                    say(msg, false);
+                });
+            }
+            return true;
+        }
+
+        private void recovered(long now) {
+            if (gapSince == 0L) return;
+            long waited = now - gapSince;
+            String reason = lastReason;
+            gapSince = 0L;
+            lastReason = "";
+            if (waited >= 180L) {
+                final String diag = "上次同步等待 · " + reason + " " + waited + " 毫秒";
+                sMain.post(() -> {
+                    if (!detached && diagTv != null) {
+                        diagTv.setText(diag);
+                        diagTv.setVisibility(View.VISIBLE);
+                    }
+                });
+            }
+            if (gapMasked) {
+                gapMasked = false;
+                lastSize = "";
+                sMain.post(this::uncover);
+            }
+        }
+
+        private void showCover(int bgColor, String text) {
+            Activity act = actRef.get();
+            if (act == null || detached || trackedVideoView == null || !hasCrop) return;
+            ViewGroup container = (trackedVideoView.getParent() instanceof FrameLayout)
+                    ? (FrameLayout) trackedVideoView.getParent()
+                    : (ViewGroup) act.findViewById(android.R.id.content);
+            if (container == null) return;
+            if (coverView == null) {
+                coverView = new TextView(act);
+                coverView.setTag(COVER_TAG);
+                coverView.setGravity(Gravity.CENTER);
+                coverView.setTextColor(Color.parseColor("#DBE6E3"));
+                coverView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                coverView.setClickable(false);
+                coverView.setFocusable(false);
+            }
+            coverView.setBackgroundColor(bgColor);
+            coverView.setText(text);
+            if (coverView.getParent() != container) {
+                if (coverView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) coverView.getParent()).removeView(coverView);
+                }
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.LEFT);
+                int idx = (overlayView != null && overlayView.getParent() == container)
+                        ? container.indexOfChild(overlayView) + 1
+                        : ((trackedVideoView.getParent() == container) ? container.indexOfChild(trackedVideoView) + 1 : -1);
+                if (idx >= 0 && idx <= container.getChildCount()) {
+                    container.addView(coverView, idx, lp);
+                } else {
+                    container.addView(coverView, lp);
+                }
+            }
+            positionTargetView(coverView);
+        }
+
+        private void protect() {
+            if (!active || trackedVideoView == null || !trackedVideoView.isAttachedToWindow() || !hasCrop) return;
+            if (overlayView == null || overlayView.getAlpha() < 0.5f) return;
+            showCover(Color.parseColor("#101619"), "正在恢复视频…");
+        }
+
+        private void uncover() {
+            if (coverView != null) {
+                ViewGroup p = (ViewGroup) coverView.getParent();
+                if (p != null) p.removeView(coverView);
+                coverView = null;
+            }
+        }
+
         private void pauseRestore(String message) {
+            protect();
             clearOverlay();
             setTitle("自动重连中");
             say(message, false);
@@ -755,6 +894,8 @@ public class XingzhiHook {
             }
             final boolean need = !missingIds.isEmpty();
             final long reqStart = System.currentTimeMillis();
+            final String wanted = TextUtils.join(",", missingIds);
+            if (need && wanted.equals(missingKey) && reqStart < missingUntil) return;
             if (reqStart < retryAt || (reqStart < nextPollAt && !need)) return;
             if (!need && !TextUtils.isEmpty(currentId)) {
                 missingIds.add(currentId);
@@ -762,6 +903,11 @@ public class XingzhiHook {
 
             final AuthState curAuth = auth;
             final int n = rev;
+            List<String> curFollow = !TextUtils.isEmpty(currentId) ? following.get(currentId) : null;
+            final boolean future = !need && !TextUtils.isEmpty(currentId) && currentSince > 0L
+                    && (curFollow == null || curFollow.isEmpty())
+                    && (reqStart - currentSince >= period - roundTrip - 500L);
+            final boolean urgent = need || future || (goodUntil > 0L && goodUntil - reqStart < 4000L);
             final boolean checkProof = verified || (++attempts % 3 == 0);
             polling = true;
 
@@ -777,7 +923,7 @@ public class XingzhiHook {
                     for (String id : missingIds) idsArr.put(id);
                     req.put("ids", idsArr);
 
-                    JSONObject answer = requestGateway("watch", req.toString(), missingIds, !missingIds.isEmpty(), checkProof);
+                    JSONObject answer = requestGateway("watch", req.toString(), missingIds, !missingIds.isEmpty(), checkProof, urgent, future);
                     if (n != rev || auth == null || detached) return;
 
                     long at = System.currentTimeMillis();
@@ -791,7 +937,7 @@ public class XingzhiHook {
                     }
                     if ("network".equals(state) || "offline".equals(state)) {
                         if (waitingSince == 0L) waitingSince = at;
-                        retryAt = nextPollAt = at + Math.min(2400L, 500L * (++failures));
+                        retryAt = nextPollAt = at + Math.min(2000L, 300L * (++failures));
                         if ("offline".equals(state) && at - waitingSince >= 30000L) {
                             sMain.post(() -> reset("本次直播已结束，请重新验证。"));
                             return;
@@ -816,6 +962,7 @@ public class XingzhiHook {
                     failures = 0;
                     retryAt = 0L;
                     verified = true;
+                    roundTrip = Math.max(100L, Math.min(1100L, Math.round((roundTrip + Math.max(0L, at - reqStart)) / 2.0)));
                     long expiresIn = Math.min(answer.optLong("expiresIn", 5000L), 10000L);
                     goodUntil = reqStart + expiresIn;
                     if (at >= goodUntil) {
@@ -858,9 +1005,13 @@ public class XingzhiHook {
                         }
                     }
                     for (int i = 0; i < frameIds.size(); i++) {
+                        String fid = frameIds.get(i);
                         List<String> nextList = new ArrayList<>();
                         for (int j = i + 1; j < frameIds.size(); j++) nextList.add(frameIds.get(j));
-                        following.put(frameIds.get(i), nextList);
+                        List<String> prevList = following.get(fid);
+                        if (prevList == null || nextList.size() >= prevList.size()) {
+                            following.put(fid, nextList);
+                        }
                     }
                     float[] targetRegion = !TextUtils.isEmpty(currentId) ? regions.get(currentId) : null;
                     setRegion(targetRegion != null ? targetRegion : headCrop);
@@ -869,13 +1020,16 @@ public class XingzhiHook {
                         if (tables.containsKey(id)) { gotWanted = true; break; }
                     }
                     if (need && !gotWanted) {
-                        retryAt = at + Math.min(1400L, 350L * (++fastRetry));
+                        if (!wanted.equals(missingKey)) fastRetry = 0;
+                        missingKey = wanted;
+                        missingUntil = at + Math.min(850L, 150L * (++fastRetry));
                     } else {
+                        missingKey = "";
+                        missingUntil = 0L;
                         fastRetry = 0;
                     }
-                    List<String> aheadList = !TextUtils.isEmpty(currentId) ? following.get(currentId) : null;
-                    int ahead = aheadList != null ? aheadList.size() : 0;
-                    nextPollAt = at + (ahead >= 2 ? 2600L : ahead == 1 ? 1450L : 1100L);
+                    long leaseCap = goodUntil - Math.min(3000L, Math.round((goodUntil - reqStart) * 0.4));
+                    nextPollAt = Math.min(planNextPoll(at), leaseCap);
 
                     sMain.post(() -> {
                         if (n != rev || detached) return;
@@ -962,8 +1116,13 @@ public class XingzhiHook {
         }
 
         private void positionOverlay() {
-            if (trackedVideoView == null || overlayView == null || !hasCrop) return;
-            ViewGroup parent = (ViewGroup) overlayView.getParent();
+            positionTargetView(overlayView);
+            if (coverView != null) positionTargetView(coverView);
+        }
+
+        private void positionTargetView(View target) {
+            if (trackedVideoView == null || target == null || !hasCrop) return;
+            ViewGroup parent = (ViewGroup) target.getParent();
             if (parent == null) return;
 
             int vw = trackedVideoView.getWidth();
@@ -981,7 +1140,7 @@ public class XingzhiHook {
             int w = Math.max(1, Math.round(ec[2] * vw));
             int h = Math.max(1, Math.round(ec[3] * vh));
 
-            ViewGroup.LayoutParams rawLp = overlayView.getLayoutParams();
+            ViewGroup.LayoutParams rawLp = target.getLayoutParams();
             if (rawLp instanceof ViewGroup.MarginLayoutParams) {
                 ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) rawLp;
                 boolean gravityFix = false;
@@ -997,7 +1156,7 @@ public class XingzhiHook {
                     lp.topMargin = top;
                     lp.width = w;
                     lp.height = h;
-                    overlayView.setLayoutParams(lp);
+                    target.setLayoutParams(lp);
                 }
             }
         }
@@ -1067,54 +1226,75 @@ public class XingzhiHook {
         private void renderCaptured(Bitmap bmp) {
             try {
                 if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
-                wantIds.clear();
-                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail);
+                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail, regions);
                 long now = System.currentTimeMillis();
+                if (now >= goodUntil) {
+                    sMain.post(() -> pauseRestore("验证连接暂时中断，正在自动恢复。"));
+                    return;
+                }
                 if (info.issue == null) {
                     wantIds.clear();
+                    recovered(now);
                     lastOkAt = now;
+                    missingKey = "";
+                    missingUntil = 0L;
+                    fastRetry = 0;
                     if (use169Fit != info.used169Fit) {
                         use169Fit = info.used169Fit;
                         sMain.post(this::positionOverlay);
                     }
                     if (info.id != null && !info.id.equals(currentId)) {
+                        long span = now - currentSince;
+                        if (currentSince > 0L && span >= 1450L && span <= 2250L) {
+                            period = Math.round((3.0 * period + span) / 4.0);
+                        }
+                        currentSince = now;
                         currentId = info.id;
                         float[] r = regions.get(currentId);
                         if (r != null) setRegion(r);
                         List<String> fList = following.get(currentId);
                         if (fList == null || fList.isEmpty()) {
-                            nextPollAt = Math.min(nextPollAt, now + 300L);
+                            nextPollAt = Math.min(nextPollAt, planNextPoll(now));
                         }
                     }
+                    final String sizeStr = info.width + " × " + info.height;
                     sMain.post(() -> {
                         if (detached || overlayView == null) return;
                         if (overlayView.getAlpha() < 1f) {
                             overlayView.setAlpha(1f);
                             positionOverlay();
                         }
+                        if (coverView != null) uncover();
                         if (!active) {
                             active = true;
                             setCollapsed(true);
                         }
                         updatePanelAppearance();
                         setTitle("已还原");
-                        say("只还原视频区域 · " + info.width + " × " + info.height, true);
+                        if (!sizeStr.equals(lastSize)) {
+                            lastSize = sizeStr;
+                            say("只还原视频区域 · " + sizeStr, true);
+                        }
                     });
                 } else {
-                    if ("marker".equals(info.issue)) {
+                    if ("region".equals(info.issue) && info.id != null) {
+                        currentId = info.id;
+                        float[] r = regions.get(currentId);
+                        if (r != null) setRegion(r);
+                    }
+                    if ("marker".equals(info.issue) && (lastOkAt == 0L || now - lastOkAt > 250L)) {
                         currentId = "";
+                        currentSince = 0L;
                         if (headCrop != null) setRegion(headCrop);
-                    } else if (use169Fit != info.used169Fit) {
+                    } else if (!"marker".equals(info.issue) && use169Fit != info.used169Fit) {
                         use169Fit = info.used169Fit;
                         sMain.post(this::positionOverlay);
                     }
-                    if ("missing".equals(info.issue) && now >= retryAt && !polling) {
+                    if (("missing".equals(info.issue) || "conflict".equals(info.issue)) && !polling) {
                         sMain.post(this::maybePoll);
                     }
-                    if (lastOkAt > 0 && now - lastOkAt < 1100L) {
-                        setTitle("同步中");
-                        return;
-                    }
+                    if (gap(info.issue, now)) return;
+                    lastSize = "";
                     sMain.post(() -> {
                         if (detached) return;
                         if (overlayView != null) overlayView.setAlpha(0f);
@@ -1168,11 +1348,20 @@ public class XingzhiHook {
             regions.clear();
             following.clear();
             wantIds.clear();
+            missingKey = "";
+            missingUntil = 0L;
+            fastRetry = 0;
             goodUntil = 0;
             hasCrop = false;
             headCrop = null;
             currentId = "";
-            lastOkAt = 0;
+            currentSince = 0L;
+            period = 2000L;
+            lastOkAt = 0L;
+            gapSince = 0L;
+            lastReason = "";
+            gapMasked = false;
+            lastSize = "";
         }
 
         private void detachVideoListener() {
@@ -1204,7 +1393,13 @@ public class XingzhiHook {
             attempts = 0;
             retryAt = 0L;
             fastRetry = 0;
+            roundTrip = 300L;
             clearOverlay();
+            uncover();
+            if (diagTv != null) {
+                diagTv.setText("");
+                diagTv.setVisibility(View.GONE);
+            }
             if (copyBtn != null) copyBtn.setVisibility(View.GONE);
             if (lockBtn != null) lockBtn.setVisibility(View.GONE);
             if (startBtn != null) {
@@ -1223,6 +1418,7 @@ public class XingzhiHook {
             sMain.removeCallbacks(pollTicker);
             sMain.removeCallbacks(frameTicker);
             detachVideoListener();
+            uncover();
             removeOverlayView();
             if (panelRoot != null) {
                 ViewGroup p = (ViewGroup) panelRoot.getParent();
@@ -1242,118 +1438,148 @@ public class XingzhiHook {
     }
 
     private static JSONObject requestGateway(String type, String body) {
-        return requestGateway(type, body, Collections.emptyList(), false, false);
+        return requestGateway(type, body, Collections.emptyList(), false, false, false, false);
     }
 
-    private static boolean isUsefulAnswer(String type, JSONObject r, List<String> ids, boolean need, boolean checkProof) {
+    private static boolean hasAnyWantedId(JSONObject r, List<String> ids) {
+        if (r == null) return false;
+        JSONArray frames = r.optJSONArray("frames");
+        if (frames == null) return false;
+        for (int i = 0; i < frames.length(); i++) {
+            JSONObject f = frames.optJSONObject(i);
+            if (f != null && ids.contains(f.optString("id", ""))) return true;
+        }
+        return false;
+    }
+
+    private static boolean isUsefulAnswer(String type, JSONObject r, List<String> ids,
+                                          boolean need, boolean checkProof, boolean future) {
         if (r == null) return false;
         String st = r.optString("state", "network");
         if ("status".equals(type)) return "online".equals(st);
-        if ("ok".equals(st)) {
-            if (!need) return true;
-            JSONArray frames = r.optJSONArray("frames");
-            if (frames != null) {
-                for (int i = 0; i < frames.length(); i++) {
-                    JSONObject f = frames.optJSONObject(i);
-                    if (f != null && ids.contains(f.optString("id", ""))) return true;
+        if (!"ok".equals(st)) return "pending".equals(st) && !checkProof;
+        if (!need) return true;
+        JSONArray frames = r.optJSONArray("frames");
+        if (frames != null) {
+            for (int i = 0; i < frames.length(); i++) {
+                JSONObject f = frames.optJSONObject(i);
+                if (f != null && ids.contains(f.optString("id", "")) && (!future || i + 1 < frames.length())) {
+                    return true;
                 }
             }
-            return false;
         }
-        return "pending".equals(st) && !checkProof;
+        return false;
+    }
+
+    private static JSONObject offlineProof() {
+        JSONObject off = new JSONObject();
+        try {
+            off.put("state", "offline");
+            off.put("code", "PROOF");
+        } catch (Throwable ignored) {}
+        return off;
     }
 
     private static JSONObject requestGateway(final String type, final String body,
-                                             final List<String> ids, final boolean need, final boolean checkProof) {
+                                             final List<String> ids, final boolean need,
+                                             final boolean checkProof, final boolean urgent, final boolean future) {
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<JSONObject> finalRes = new AtomicReference<>();
         final AtomicReference<JSONObject> primaryRef = new AtomicReference<>();
         final AtomicReference<JSONObject> backupRef = new AtomicReference<>();
-        final AtomicBoolean backupStarted = new AtomicBoolean(false);
+        final AtomicBoolean[] started = {new AtomicBoolean(false), new AtomicBoolean(false)};
+        final AtomicBoolean graceScheduled = new AtomicBoolean(false);
         final Object lock = new Object();
+        final int first = ("watch".equals(type) && (urgent || future) && System.currentTimeMillis() < sPreferOriginUntil) ? 1 : 0;
 
-        final Runnable startBackup = () -> {
-            if (!backupStarted.compareAndSet(false, true) || finalRes.get() != null) return;
-            sGatePool.execute(() -> {
-                JSONObject r = postJson(type, ENDPOINTS[1] + type, body, 2800);
-                synchronized (lock) {
-                    if (finalRes.get() != null) return;
-                    backupRef.set(r);
-                    String st = r.optString("state", "network");
-                    if ("watch".equals(type) && ("pending".equals(st) || "expired".equals(st) || "ended".equals(st) || "offline".equals(st))) {
-                        finalRes.set(r);
-                        latch.countDown();
-                        return;
-                    }
-                    if (isUsefulAnswer(type, r, ids, need, checkProof)) {
-                        finalRes.set(r);
-                        latch.countDown();
-                        return;
-                    }
-                    JSONObject p = primaryRef.get();
-                    if (p != null) {
-                        String pst = p.optString("state", "network");
-                        if (!"network".equals(st)) {
+        final Runnable[] startIdx = new Runnable[2];
+        for (int idx = 0; idx < 2; idx++) {
+            final int index = idx;
+            startIdx[idx] = () -> {
+                if (!started[index].compareAndSet(false, true) || finalRes.get() != null) return;
+                sGatePool.execute(() -> {
+                    JSONObject r = postJson(type, ENDPOINTS[index] + type, body, 2800);
+                    boolean triggerOther = false;
+                    boolean scheduleGrace = false;
+                    synchronized (lock) {
+                        if (finalRes.get() != null) return;
+                        if (index == 0) primaryRef.set(r); else backupRef.set(r);
+                        String st = r.optString("state", "network");
+                        if (index == 1 && "watch".equals(type)
+                                && ("pending".equals(st) || "expired".equals(st) || "ended".equals(st) || "offline".equals(st))) {
                             finalRes.set(r);
-                        } else if (checkProof && ("pending".equals(pst) || "expired".equals(pst))) {
-                            JSONObject off = new JSONObject();
-                            try { off.put("state", "offline"); } catch (Throwable ignored) {}
-                            finalRes.set(off);
-                        } else {
-                            finalRes.set("network".equals(pst)
-                                    ? failed(p.optString("code", "NET") + "/" + r.optString("code", "NET"))
-                                    : p);
+                            latch.countDown();
+                            return;
                         }
-                        latch.countDown();
+                        if (isUsefulAnswer(type, r, ids, need, checkProof, future)) {
+                            if (urgent && "ok".equals(st)) {
+                                sPreferOriginUntil = (index == 1) ? (System.currentTimeMillis() + 20000L) : 0L;
+                            }
+                            finalRes.set(r);
+                            latch.countDown();
+                            return;
+                        }
+                        triggerOther = true;
+                        if (future && "ok".equals(st) && hasAnyWantedId(r, ids) && graceScheduled.compareAndSet(false, true)) {
+                            scheduleGrace = true;
+                        }
+                        JSONObject p = primaryRef.get();
+                        JSONObject b = backupRef.get();
+                        if (p != null && b != null) {
+                            String pst = p.optString("state", "network");
+                            String bst = b.optString("state", "network");
+                            JSONArray pFrames = p.optJSONArray("frames");
+                            JSONArray bFrames = b.optJSONArray("frames");
+                            if ("ok".equals(bst) && "ok".equals(pst)
+                                    && (bFrames == null || bFrames.length() == 0)
+                                    && (pFrames != null && pFrames.length() > 0)) {
+                                finalRes.set(p);
+                            } else if (!"network".equals(bst)) {
+                                finalRes.set(b);
+                            } else if (checkProof && ("pending".equals(pst) || "expired".equals(pst))) {
+                                finalRes.set(offlineProof());
+                            } else {
+                                finalRes.set("network".equals(pst)
+                                        ? failed(p.optString("code", "NET") + "/" + b.optString("code", "NET"))
+                                        : p);
+                            }
+                            latch.countDown();
+                            return;
+                        }
                     }
-                }
-            });
-        };
-
-        sGatePool.execute(() -> {
-            JSONObject r = postJson(type, ENDPOINTS[0] + type, body, 2800);
-            synchronized (lock) {
-                if (finalRes.get() != null) return;
-                primaryRef.set(r);
-                if (isUsefulAnswer(type, r, ids, need, checkProof)) {
-                    finalRes.set(r);
-                    latch.countDown();
-                    return;
-                }
-                JSONObject b = backupRef.get();
-                if (b != null) {
-                    String bst = b.optString("state", "network");
-                    String pst = r.optString("state", "network");
-                    if (!"network".equals(bst)) {
-                        finalRes.set(b);
-                    } else if (checkProof && ("pending".equals(pst) || "expired".equals(pst))) {
-                        JSONObject off = new JSONObject();
-                        try { off.put("state", "offline"); } catch (Throwable ignored) {}
-                        finalRes.set(off);
-                    } else {
-                        finalRes.set("network".equals(pst)
-                                ? failed(r.optString("code", "NET") + "/" + b.optString("code", "NET"))
-                                : r);
+                    if (triggerOther) startIdx[1 - index].run();
+                    if (scheduleGrace) {
+                        sMain.postDelayed(() -> {
+                            synchronized (lock) {
+                                if (finalRes.get() == null) {
+                                    finalRes.set(r);
+                                    latch.countDown();
+                                }
+                            }
+                        }, 200L);
                     }
-                    latch.countDown();
-                    return;
-                }
-            }
-            startBackup.run();
-        });
+                });
+            };
+        }
 
+        startIdx[first].run();
+        long hedgeMs = urgent ? 250L : 650L;
         try {
-            if (!latch.await(650, TimeUnit.MILLISECONDS)) {
-                startBackup.run();
-                latch.await(3250, TimeUnit.MILLISECONDS);
+            if (!latch.await(hedgeMs, TimeUnit.MILLISECONDS)) {
+                startIdx[1 - first].run();
+                latch.await(3900L - hedgeMs, TimeUnit.MILLISECONDS);
             }
         } catch (InterruptedException ignored) {}
 
         JSONObject out = finalRes.get();
         if (out != null) return out;
         JSONObject b = backupRef.get();
-        if (b != null && !"network".equals(b.optString("state", "network"))) return b;
         JSONObject p = primaryRef.get();
+        if (b == null && checkProof && p != null) {
+            String pst = p.optString("state", "network");
+            if ("pending".equals(pst) || "expired".equals(pst)) return offlineProof();
+        }
+        if (b != null && !"network".equals(b.optString("state", "network"))) return b;
         if (p != null && !"network".equals(p.optString("state", "network"))) return p;
         return failed("TIME");
     }
