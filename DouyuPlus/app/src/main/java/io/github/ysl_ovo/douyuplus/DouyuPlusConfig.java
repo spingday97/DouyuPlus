@@ -21,6 +21,7 @@ public class DouyuPlusConfig {
     public static final String KEY_XINGZHI = "enable_xingzhi";
     public static final String KEY_XINGZHI_UID = "xingzhi_uid";
     public static final String KEY_XINGZHI_SCRIPT_RAW = "xingzhi_script_raw";
+    public static final String KEY_XINGZHI_CAPTURE_2K = "xingzhi_capture_2k";
     public static final String KEY_AI_STRENGTHEN_SGSR_LEVEL = "ai_strengthen_sgsr_level";
     public static final String KEY_AI_STRENGTHEN_CAS_LEVEL = "ai_strengthen_cas_level";
     public static final int DEFAULT_SGSR_LEVEL = 60;
@@ -127,6 +128,10 @@ public class DouyuPlusConfig {
 
     public static boolean isXingzhiEnabled() {
         return isEnabled(KEY_XINGZHI, true);
+    }
+
+    public static boolean isXingzhiCapture2kEnabled() {
+        return isEnabled(KEY_XINGZHI_CAPTURE_2K, false);
     }
 
     public static String getXingzhiUid(Context context) {

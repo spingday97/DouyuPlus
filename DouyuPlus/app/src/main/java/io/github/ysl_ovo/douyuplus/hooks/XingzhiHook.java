@@ -1311,13 +1311,16 @@ public class XingzhiHook {
 
             int targetW = vw;
             int targetH = vh;
-            // 直接按原画 1080p 抓取，避免 1.5x 非整数双线性缩放把瓦片反相接缝糊宽产生白线
+            // 按设置选择 1080p 或 2K 原生抓取，匹配原画流避免非整数双线性缩放产生接缝白线
+            boolean use2k = DouyuPlusConfig.isXingzhiCapture2kEnabled();
+            int longEdge = use2k ? 2560 : 1920;
+            int shortEdge = use2k ? 1440 : 1080;
             if (vw >= vh) {
-                targetW = 1920;
-                targetH = Math.max(1, Math.round(1920f * vh / vw));
+                targetW = longEdge;
+                targetH = Math.max(1, Math.round((float) longEdge * vh / vw));
             } else {
-                targetH = 1080;
-                targetW = Math.max(1, Math.round(1080f * vw / vh));
+                targetH = shortEdge;
+                targetW = Math.max(1, Math.round((float) shortEdge * vw / vh));
             }
             if (captureBitmap == null || captureBitmap.isRecycled()
                     || captureBitmap.getWidth() != targetW || captureBitmap.getHeight() != targetH) {

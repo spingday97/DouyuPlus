@@ -518,6 +518,14 @@ public class SettingsHook {
                 DouyuPlusConfig.KEY_XINGZHI,
                 true
         );
+        addToggle(
+                activity,
+                root,
+                "星织 · 2K 原画抓取",
+                "默认 1080p 抓取；仅在主播推流为真 2K（2560×1440）原画时开启，1080p 流开启反而会放大接缝并增加功耗",
+                DouyuPlusConfig.KEY_XINGZHI_CAPTURE_2K,
+                false
+        );
         addXingzhiScriptRow(activity, root);
 
         // 12. 自定义启动落地页面 (四选一)
