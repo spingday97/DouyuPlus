@@ -95,14 +95,8 @@ public class XingzhiHook {
         return sInTargetRoom && DouyuPlusConfig.isXingzhiEnabled();
     }
 
-    public static boolean isInTargetRoomOrGlobal() {
-        if (sInTargetRoom) return true;
-        return TARGET_RID.equals(resolveGlobalRoomId(null));
-    }
-
     public static void hook(final XC_LoadPackage.LoadPackageParam lpparam) {
         sClassLoader = lpparam.classLoader;
-        XingzhiZeroCopyBridge.install();
 
         try {
             Class<?> neuronCls = XposedHelpers.findClassIfExists(
@@ -270,7 +264,7 @@ public class XingzhiHook {
         }
     }
 
-    private static final class Session implements XingzhiZeroCopyBridge.FrameProvider {
+    private static final class Session {
         private final WeakReference<Activity> actRef;
         private LinearLayout panelRoot;
         private LinearLayout bodyLayout;
@@ -394,7 +388,7 @@ public class XingzhiHook {
                         captureAndDraw();
                     }
                 }
-                sMain.postDelayed(this, 33);
+                sMain.postDelayed(this, 16);
             }
         };
 
@@ -450,28 +444,9 @@ public class XingzhiHook {
             }
         }
 
-        @Override
-        public boolean isRestoreActive() {
-            return !detached && !paused && hasCrop && System.currentTimeMillis() < goodUntil;
-        }
-        @Override public float getCropX() { return cropX; }
-        @Override public float getCropY() { return cropY; }
-        @Override public float getCropW() { return cropW; }
-        @Override public float getCropH() { return cropH; }
-        @Override public Map<String, byte[]> getTables() { return tables; }
-        @Override public Set<String> getWantIds() { return wantIds; }
-        @Override public boolean isPreserveDetail() { return preserveDetail; }
-        @Override public Map<String, float[]> getRegions() { return regions; }
-        @Override public String getSessionKey() { return sessionKey; }
-        @Override
-        public void onZeroCopyDrawResult(XingzhiRenderer.DrawResult info) {
-            handleDrawResult(info, true);
-        }
-
         void attachPanel() {
             Activity act = actRef.get();
             if (act == null || detached) return;
-            XingzhiZeroCopyBridge.setFrameProvider(this);
             ViewGroup content = act.findViewById(android.R.id.content);
             if (content == null) return;
             View existing = content.findViewWithTag(PANEL_TAG);
@@ -1384,14 +1359,6 @@ public class XingzhiHook {
         }
 
         private void captureAndDraw() {
-            if (XingzhiZeroCopyBridge.isActive()) {
-                if (overlayView != null && overlayView.getAlpha() > 0f) {
-                    sMain.post(() -> {
-                        if (overlayView != null) overlayView.setAlpha(0f);
-                    });
-                }
-                return;
-            }
             if (frameInFlight || trackedVideoView == null || detached) return;
             int vw = trackedVideoView.getWidth();
             int vh = trackedVideoView.getHeight();
@@ -1463,14 +1430,14 @@ public class XingzhiHook {
             try {
                 if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
                 final String sk = sessionKey;
-                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail, regions, sk, DouyuPlusConfig.isXingzhiEnhanceEnabled(), DouyuPlusConfig.isXingzhiTemporalEnabled());
-                handleDrawResult(info, false);
+                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail, regions, sk, DouyuPlusConfig.isXingzhiEnhanceEnabled());
+                handleDrawResult(info);
             } finally {
                 frameInFlight = false;
             }
         }
 
-        private void handleDrawResult(XingzhiRenderer.DrawResult info, boolean zeroCopy) {
+        private void handleDrawResult(XingzhiRenderer.DrawResult info) {
             if (info == null || detached || paused || !hasCrop) return;
             final String sk = sessionKey;
             long now = System.currentTimeMillis();
@@ -1526,14 +1493,10 @@ public class XingzhiHook {
                     }
                     final String sizeStr = info.width + " × " + info.height;
                     sMain.post(() -> {
-                        if (detached || (!zeroCopy && overlayView == null)) return;
-                        if (overlayView != null) {
-                            if (zeroCopy) {
-                                if (overlayView.getAlpha() > 0f) overlayView.setAlpha(0f);
-                            } else if (overlayView.getAlpha() < 1f) {
-                                overlayView.setAlpha(1f);
-                                positionOverlay();
-                            }
+                        if (detached || overlayView == null) return;
+                        if (overlayView.getAlpha() < 1f) {
+                            overlayView.setAlpha(1f);
+                            positionOverlay();
                         }
                         if (coverView != null) uncover();
                         if (!active) {
@@ -1541,8 +1504,7 @@ public class XingzhiHook {
                             setCollapsed(true);
                         }
                         updatePanelAppearance();
-                        String baseTitle = !TextUtils.isEmpty(sessionKey) ? "本地还原" : "已还原";
-                        setTitle(zeroCopy ? (baseTitle + "·直连") : baseTitle);
+                        setTitle(!TextUtils.isEmpty(sessionKey) ? "本地还原" : "已还原");
                         if (!sizeStr.equals(lastSize)) {
                             lastSize = sizeStr;
                             say("只还原视频区域 · " + sizeStr, true);
@@ -1699,7 +1661,6 @@ public class XingzhiHook {
         void detach() {
             detached = true;
             if (sSession == this) sInTargetRoom = false;
-            XingzhiZeroCopyBridge.setFrameProvider(null);
             sMain.removeCallbacks(pollTicker);
             sMain.removeCallbacks(frameTicker);
             detachVideoListener();

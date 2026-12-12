@@ -526,14 +526,6 @@ public class SettingsHook {
                 DouyuPlusConfig.KEY_XINGZHI_CAPTURE_2K,
                 true
         );
-        addSwitchRow(
-                activity,
-                root,
-                "星织 · 零拷贝直连渲染",
-                "绕过 PixelCopy 直接从解码器 Surface 零拷贝渲染（满帧低延迟低功耗，自动兜底回退；若遇黑屏可关闭）",
-                DouyuPlusConfig.KEY_XINGZHI_ZERO_COPY,
-                true
-        );
         addXingzhiScriptRow(activity, root);
 
         // 12. 自定义启动落地页面 (四选一)
