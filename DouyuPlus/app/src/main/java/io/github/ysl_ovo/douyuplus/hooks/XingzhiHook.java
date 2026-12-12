@@ -277,6 +277,7 @@ public class XingzhiHook {
         private Button lockBtn;
         private Button sharpnessBtn;
         private Button captureResBtn;
+        private Button enhanceBtn;
         private TextView stateTv;
         private TextView diagTv;
         private volatile boolean preserveDetail = true;
@@ -592,6 +593,15 @@ public class XingzhiHook {
                 captureResBtn.setText(next ? "抓取：2K" : "抓取：1080p");
             });
             bodyLayout.addView(captureResBtn, btnLp(act));
+
+            boolean enhInit = DouyuPlusConfig.isXingzhiEnhanceEnabled();
+            enhanceBtn = makeBtn(act, enhInit ? "画质增强：开" : "画质增强：关", "#F2F7F5", Color.parseColor("#154737"));
+            enhanceBtn.setOnClickListener(v -> {
+                boolean next = !DouyuPlusConfig.isXingzhiEnhanceEnabled();
+                DouyuPlusConfig.setEnabled(act, DouyuPlusConfig.KEY_XINGZHI_ENHANCE, next);
+                enhanceBtn.setText(next ? "画质增强：开" : "画质增强：关");
+            });
+            bodyLayout.addView(enhanceBtn, btnLp(act));
 
             stateTv = new TextView(act);
             stateTv.setText("仅对 11921577 直播间生效。");
@@ -1385,7 +1395,7 @@ public class XingzhiHook {
             try {
                 if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
                 final String sk = sessionKey;
-                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail, regions, sk);
+                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, preserveDetail, regions, sk, DouyuPlusConfig.isXingzhiEnhanceEnabled());
                 long now = System.currentTimeMillis();
                 if (now >= goodUntil) {
                     sMain.post(() -> pauseRestore("验证连接暂时中断，正在自动恢复。"));

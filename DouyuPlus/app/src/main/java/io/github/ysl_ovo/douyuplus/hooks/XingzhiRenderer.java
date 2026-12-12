@@ -76,6 +76,18 @@ public class XingzhiRenderer {
             + "  vec3 diff=a-b;\n"
             + "  return max(abs(dot(diff,luma)),0.32*peak(abs(diff)));\n"
             + "}\n"
+            + "vec3 sampleTileBilinear(vec2 p,vec2 lo,vec2 hi){\n"
+            + "  vec2 c=clamp(p-0.5,lo,hi);\n"
+            + "  vec2 f=floor(c);\n"
+            + "  vec2 t=c-f;\n"
+            + "  vec2 p0=clamp(f,lo,hi);\n"
+            + "  vec2 p1=clamp(f+1.,lo,hi);\n"
+            + "  vec3 a=sampleFrame(vec2(p0.x,p0.y));\n"
+            + "  vec3 b=sampleFrame(vec2(p1.x,p0.y));\n"
+            + "  vec3 d=sampleFrame(vec2(p0.x,p1.y));\n"
+            + "  vec3 e=sampleFrame(vec2(p1.x,p1.y));\n"
+            + "  return mix(mix(a,b,t.x),mix(d,e,t.x),t.y);\n"
+            + "}\n"
             + "vec3 restoreTile(vec2 block,vec2 q,vec2 tile,float guard,bool filterEdge){\n"
             + "  ivec4 m=cell(block);\n"
             + "  if((m.b&4)!=0) q.y=1.-q.y;\n"
@@ -83,12 +95,16 @@ public class XingzhiRenderer {
             + "  if((m.b&1)!=0) q=q.yx;\n"
             + "  vec2 base=area.xy+vec2(0.,area.w/45.)+vec2(m.xy)*tile;\n"
             + "  vec2 at=base+clamp(q*tile,vec2(guard),tile-guard);\n"
+            + "  vec2 lo=ceil(base+vec2(guard));\n"
+            + "  vec2 hi=max(lo,floor(base+tile-vec2(1.+guard)));\n"
             + "  int k=m.a%6;\n"
             + "  int inv=m.a+(k==1?1:(k==2?-1:0));\n"
-            + "  vec3 c=permute(sampleFrame(at),inv);\n"
+            + "  vec3 c=permute(sampleTileBilinear(at,lo,hi),inv);\n"
             + "  if(filterEdge&&adjust.z>0.){\n"
             + "    float deep=min(guard+1.8,0.42*min(tile.x,tile.y));\n"
-            + "    vec3 inner=permute(sampleFrame(base+clamp(q*tile,vec2(deep),tile-deep)),inv);\n"
+            + "    vec2 dlo=ceil(base+vec2(deep));\n"
+            + "    vec2 dhi=max(dlo,floor(base+tile-vec2(1.+deep)));\n"
+            + "    vec3 inner=permute(sampleTileBilinear(base+clamp(q*tile,vec2(deep),tile-deep),dlo,dhi),inv);\n"
             + "    float flatRegion=1.-smoothstep(.022,.085,contrast(c,inner));\n"
             + "    float dark=1.-smoothstep(.15,.55,dot(c,luma));\n"
             + "    c=mix(c,inner,flatRegion*adjust.z*(.42+.45*dark));\n"
@@ -163,6 +179,52 @@ public class XingzhiRenderer {
             + "  pixel=vec4(c,1.);\n"
             + "}\n";
 
+    private static final String POST_PASS =
+            "#version 300 es\n"
+            + "precision highp float;\n"
+            + "precision highp int;\n"
+            + "precision highp sampler2D;\n"
+            + "uniform sampler2D frame;\n"
+            + "uniform vec2 size;\n"
+            + "uniform float enhance;\n"
+            + "out vec4 pixel;\n"
+            + "float lumaOf(vec3 c){return dot(c,vec3(0.2126,0.7152,0.0722));}\n"
+            + "float hash12(vec2 p){\n"
+            + "  vec3 p3=fract(vec3(p.xyx)*0.1031);\n"
+            + "  p3+=dot(p3,p3.yzx+33.33);\n"
+            + "  return fract((p3.x+p3.y)*p3.z);\n"
+            + "}\n"
+            + "void main(){\n"
+            + "  ivec2 dim=textureSize(frame,0);\n"
+            + "  ivec2 p=clamp(ivec2(gl_FragCoord.xy),ivec2(0),dim-1);\n"
+            + "  vec3 e=texelFetch(frame,p,0).rgb;\n"
+            + "  if(enhance<=0.001){pixel=vec4(e,1.);return;}\n"
+            + "  vec3 b=texelFetch(frame,clamp(p+ivec2(0,-1),ivec2(0),dim-1),0).rgb;\n"
+            + "  vec3 d=texelFetch(frame,clamp(p+ivec2(-1,0),ivec2(0),dim-1),0).rgb;\n"
+            + "  vec3 f=texelFetch(frame,clamp(p+ivec2(1,0),ivec2(0),dim-1),0).rgb;\n"
+            + "  vec3 h=texelFetch(frame,clamp(p+ivec2(0,1),ivec2(0),dim-1),0).rgb;\n"
+            + "  vec3 avg4=(b+d+f+h)*0.25;\n"
+            + "  float maxDiff=max(max(abs(e.r-avg4.r),abs(e.g-avg4.g)),abs(e.b-avg4.b));\n"
+            + "  float darkMask=1.-smoothstep(0.06,0.28,lumaOf(e));\n"
+            + "  float bandMask=(1.-smoothstep(0.008,0.024,maxDiff))*darkMask;\n"
+            + "  e=mix(e,avg4,bandMask*0.45);\n"
+            + "  vec3 mn=min(min(min(d,e),min(f,b)),h);\n"
+            + "  vec3 mx=max(max(max(d,e),max(f,b)),h);\n"
+            + "  vec3 rcpMx=1./max(mx,vec3(1e-5));\n"
+            + "  vec3 amp=sqrt(clamp(min(mn,2.-mx)*rcpMx,0.,1.));\n"
+            + "  float peak=-1./mix(8.,5.,clamp(enhance,0.,1.));\n"
+            + "  vec3 w=amp*peak;\n"
+            + "  vec3 rcpW=1./(1.+4.*w);\n"
+            + "  float shadowGuard=smoothstep(0.03,0.14,lumaOf(e));\n"
+            + "  vec3 sharp=clamp((e+(b+d+f+h)*w)*rcpW,0.,1.);\n"
+            + "  vec3 outCol=mix(e,sharp,0.35+0.65*shadowGuard);\n"
+            + "  float n1=hash12(gl_FragCoord.xy);\n"
+            + "  float n2=hash12(gl_FragCoord.xy+vec2(17.3,31.7));\n"
+            + "  float tri=(n1+n2-1.)/255.;\n"
+            + "  outCol=clamp(outCol+tri*(0.55+0.45*darkMask),0.,1.);\n"
+            + "  pixel=vec4(outCol,1.);\n"
+            + "}\n";
+
     public static final class DrawResult {
         public final String issue;
         public final String id;
@@ -218,9 +280,14 @@ public class XingzhiRenderer {
 
     private ProgramInfo sampleProg;
     private ProgramInfo displayProg;
+    private ProgramInfo postProg;
+    private int uPostEnhance = -1;
     private int sourceTex;
     private int inverseTex;
     private int markerTex;
+    private int restoreTex;
+    private int restoreW;
+    private int restoreH;
     private int fbo;
 
     private final ByteBuffer markerBuf = ByteBuffer.allocateDirect(80 * 4).order(ByteOrder.nativeOrder());
@@ -287,9 +354,16 @@ public class XingzhiRenderer {
                 jsMarkerEngine.init(snap.readMarkerJs);
             }
 
+            postProg = buildProgram(POST_PASS);
+            if (postProg != null) {
+                uPostEnhance = GLES30.glGetUniformLocation(postProg.program, "enhance");
+            }
             sourceTex = createTexture();
             inverseTex = createTexture();
             markerTex = createTexture();
+            restoreTex = createTexture();
+            restoreW = 0;
+            restoreH = 0;
 
             int[] fbos = new int[1];
             GLES30.glGenFramebuffers(1, fbos, 0);
@@ -465,6 +539,12 @@ public class XingzhiRenderer {
     public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,
                            Map<String, byte[]> tables, Set<String> wantIds, boolean preserve,
                            Map<String, float[]> regions, String sessionKey) {
+        return draw(source, cropX, cropY, cropW, cropH, tables, wantIds, preserve, regions, sessionKey, true);
+    }
+
+    public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,
+                           Map<String, byte[]> tables, Set<String> wantIds, boolean preserve,
+                           Map<String, float[]> regions, String sessionKey, boolean enhance) {
         if (!initialized || source == null || source.isRecycled()) {
             return new DrawResult("error", null, 0, 0);
         }
@@ -564,7 +644,22 @@ public class XingzhiRenderer {
             int surfW = Math.max(1, dims[0]);
             int surfH = Math.max(1, dims[1]);
 
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+            boolean usePost = enhance && postProg != null && restoreTex != 0;
+            if (usePost) {
+                if (restoreW != surfW || restoreH != surfH) {
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, restoreTex);
+                    GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, surfW, surfH, 0,
+                            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
+                    restoreW = surfW;
+                    restoreH = surfH;
+                }
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+                GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                        GLES30.GL_TEXTURE_2D, restoreTex, 0);
+            } else {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+            }
             GLES30.glViewport(0, 0, surfW, surfH);
             GLES30.glUseProgram(displayProg.program);
             GLES30.glUniform2f(displayProg.uSize, surfW, surfH);
@@ -580,6 +675,17 @@ public class XingzhiRenderer {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inverseTex);
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+
+            if (usePost) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                GLES30.glViewport(0, 0, surfW, surfH);
+                GLES30.glUseProgram(postProg.program);
+                if (postProg.uSize >= 0) GLES30.glUniform2f(postProg.uSize, surfW, surfH);
+                if (uPostEnhance >= 0) GLES30.glUniform1f(uPostEnhance, preserve ? 0.65f : 0.45f);
+                GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, restoreTex);
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+            }
 
             EGL14.eglSwapBuffers(eglDisplay, eglSurface);
             return new DrawResult(null, id, outW, outH, used169Fit, probe.copies);
@@ -616,6 +722,11 @@ public class XingzhiRenderer {
         eglConfig = null;
         sampleProg = null;
         displayProg = null;
+        postProg = null;
+        uPostEnhance = -1;
+        restoreTex = 0;
+        restoreW = 0;
+        restoreH = 0;
     }
 
     private ProgramInfo buildProgram(String fragSrc) {
