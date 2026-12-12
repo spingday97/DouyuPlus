@@ -1,0 +1,336 @@
+name: Batch Patch DouyuPlus
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fix blank grid slot in Follow tab ad removal
+        run: |
+          python3 - << 'PYEOF'
+          import os
+
+          def replace_exact(path, old, new):
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read()
+              if old not in text:
+                  raise AssertionError("ANCHOR NOT FOUND in " + path + ": " + repr(old[:100]))
+              if text.count(old) > 1:
+                  raise AssertionError("ANCHOR NOT UNIQUE in " + path + ": " + repr(old[:100]))
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text.replace(old, new, 1))
+
+          def replace_between(path, start_marker, end_marker, replacement):
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read()
+              i = text.find(start_marker)
+              if i < 0:
+                  raise AssertionError("START NOT FOUND in " + path + ": " + repr(start_marker[:80]))
+              j = text.find(end_marker, i + len(start_marker))
+              if j < 0:
+                  raise AssertionError("END NOT FOUND in " + path + ": " + repr(end_marker[:80]))
+              end = j + len(end_marker)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text[:i] + replacement + text[end:])
+
+          base = os.environ.get("PATCH_BASE", "DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks")
+          p = os.path.join(base, "AdBlockHook.java")
+
+          # 1. In bindViewHolder afterHookedMethod: also schedule post-layout check for collapsed/empty-shell grid ad items
+          replace_exact(
+              p,
+              "                                if (itemView != null) {\n"
+              "                                    handleAdItemView(itemView, param.thisObject, param.args[0]);\n"
+              "                                    if (io.github.ysl_ovo.douyuplus.DouyuPlusConfig.isDebugModeEnabled()",
+              "                                if (itemView != null) {\n"
+              "                                    handleAdItemView(itemView, param.thisObject, param.args[0]);\n"
+              "                                    final Object gridAdapter = param.thisObject;\n"
+              "                                    final Object gridVh = param.args[0];\n"
+              "                                    itemView.post(new Runnable() {\n"
+              "                                        @Override\n"
+              "                                        public void run() {\n"
+              "                                            tryRemoveEmptyOrAdGridItem(itemView, gridAdapter, gridVh);\n"
+              "                                        }\n"
+              "                                    });\n"
+              "                                    if (io.github.ysl_ovo.douyuplus.DouyuPlusConfig.isDebugModeEnabled()",
+          )
+
+          # 2. Replace tryRemoveGridAdItem, tryRemoveGridAdByChild, removeItemFromAdapterList with robust multi-architecture version
+          replace_between(
+              p,
+              "    private static void tryRemoveGridAdItem(View itemView, Object adapter, Object viewHolder) {\n",
+              "            cls = cls.getSuperclass();\n        }\n    }",
+              """    private static boolean isGridLayoutManager(Object lm) {
+                  if (lm == null) return false;
+                  String lmName = lm.getClass().getName();
+                  return lmName.contains("GridLayoutManager") || lmName.contains("StaggeredGridLayoutManager");
+              }
+
+              private static boolean isSingleSpanGridSlot(Object lm, int pos) {
+                  try {
+                      int spanCount = ((Integer) XposedHelpers.callMethod(lm, "getSpanCount")).intValue();
+                      if (spanCount < 2) return false;
+                      if (lm.getClass().getName().contains("GridLayoutManager")) {
+                          Object lookup = XposedHelpers.callMethod(lm, "getSpanSizeLookup");
+                          if (lookup != null) {
+                              int spanSize = ((Integer) XposedHelpers.callMethod(lookup, "getSpanSize", pos)).intValue();
+                              return spanSize == 1;
+                          }
+                      }
+                      return true;
+                  } catch (Throwable ignored) {
+                      return true;
+                  }
+              }
+
+              private static boolean isAdViewHolder(Object viewHolder) {
+                  if (viewHolder == null) return false;
+                  String name = viewHolder.getClass().getName();
+                  return name.contains("AdCard")
+                          || name.contains("AdItem")
+                          || name.contains("AdViewHolder")
+                          || name.contains("Advert")
+                          || name.contains("FakeRoom")
+                          || name.contains("AdFollow")
+                          || name.contains("AdShadow")
+                          || name.contains("AdRoom")
+                          || name.contains("PtgAd");
+              }
+
+              private static boolean allChildrenGoneOrZero(ViewGroup vg, int depth) {
+                  if (depth > 4) return false;
+                  int cnt = vg.getChildCount();
+                  if (cnt == 0) return true;
+                  for (int i = 0; i < cnt; i++) {
+                      View c = vg.getChildAt(i);
+                      if (c == null || c.getVisibility() != View.VISIBLE) continue;
+                      if (c.getWidth() <= 2 || c.getHeight() <= 2) continue;
+                      if (c instanceof ViewGroup) {
+                          if (!allChildrenGoneOrZero((ViewGroup) c, depth + 1)) return false;
+                      } else {
+                          return false;
+                      }
+                  }
+                  return true;
+              }
+
+              private static boolean isCollapsedOrEmptyGridCard(View itemView) {
+                  if (itemView == null) return false;
+                  if (itemView.getVisibility() != View.VISIBLE) return true;
+                  if (itemView.getWidth() <= 2 || itemView.getHeight() <= 2) return true;
+                  if (itemView instanceof ViewGroup) {
+                      return allChildrenGoneOrZero((ViewGroup) itemView, 0);
+                  }
+                  return false;
+              }
+
+              private static void tryRemoveEmptyOrAdGridItem(View itemView, Object adapter, Object viewHolder) {
+                  try {
+                      if (itemView == null || adapter == null || viewHolder == null) return;
+                      if (!(itemView.getParent() instanceof ViewGroup)) return;
+                      Object lm = XposedHelpers.callMethod(itemView.getParent(), "getLayoutManager");
+                      if (!isGridLayoutManager(lm)) return;
+                      int pos = ((Integer) XposedHelpers.callMethod(viewHolder, "getAdapterPosition")).intValue();
+                      if (pos < 0) return;
+                      if (!isSingleSpanGridSlot(lm, pos)) return;
+                      if (!isAdItem(itemView, 0) && !isAdViewHolder(viewHolder) && !isCollapsedOrEmptyGridCard(itemView)) {
+                          return;
+                      }
+                      removeItemFromAdapterList(adapter, pos);
+                  } catch (Throwable ignored) {}
+              }
+
+              private static void tryRemoveGridAdItem(View itemView, Object adapter, Object viewHolder) {
+                  try {
+                      if (!(itemView.getParent() instanceof ViewGroup)) return;
+                      Object lm = XposedHelpers.callMethod(itemView.getParent(), "getLayoutManager");
+                      if (!isGridLayoutManager(lm)) return;
+                      if (!isAdItem(itemView, 0) && !isAdViewHolder(viewHolder)) return;
+                      int pos = ((Integer) XposedHelpers.callMethod(viewHolder, "getAdapterPosition")).intValue();
+                      if (pos < 0) return;
+                      removeItemFromAdapterList(adapter, pos);
+                  } catch (Throwable ignored) {}
+              }
+
+              private static void tryRemoveGridAdByChild(View child) {
+                  try {
+                      android.view.ViewParent p = child.getParent();
+                      ViewGroup rv = null;
+                      while (p instanceof ViewGroup) {
+                          if (p.getClass().getName().contains("RecyclerView")) {
+                              rv = (ViewGroup) p;
+                              break;
+                          }
+                          p = p.getParent();
+                      }
+                      if (rv == null) return;
+                      View itemView = (View) XposedHelpers.callMethod(rv, "findContainingItemView", child);
+                      if (itemView == null) return;
+                      Object adapter = XposedHelpers.callMethod(rv, "getAdapter");
+                      int pos = ((Integer) XposedHelpers.callMethod(rv, "getChildAdapterPosition", itemView)).intValue();
+                      if (adapter == null || pos < 0) return;
+                      if (io.github.ysl_ovo.douyuplus.DouyuPlusConfig.isDebugModeEnabled()) {
+                          Log.i(TAG, "[GridAdAttachProbe] ad=" + child.getClass().getName()
+                                  + " adapter=" + adapter.getClass().getName() + " pos=" + pos);
+                      }
+                      Object lm = XposedHelpers.callMethod(rv, "getLayoutManager");
+                      if (!isGridLayoutManager(lm)) return;
+                      removeItemFromAdapterList(adapter, pos);
+                  } catch (Throwable ignored) {}
+              }
+
+              private static int getAdapterHeaderCount(Object adapter) {
+                  for (String mName : new String[]{"getHeaderLayoutCount", "getHeadersCount", "getHeaderCount"}) {
+                      try {
+                          Object res = XposedHelpers.callMethod(adapter, mName);
+                          if (res instanceof Integer) {
+                              int v = ((Integer) res).intValue();
+                              if (v >= 0) return v;
+                          }
+                      } catch (Throwable ignored) {}
+                  }
+                  return 0;
+              }
+
+              private static void notifyAdapterRemoved(Object adapter, int pos) {
+                  try {
+                      XposedHelpers.callMethod(adapter, "notifyItemRemoved", pos);
+                      Object cntObj = XposedHelpers.callMethod(adapter, "getItemCount");
+                      if (cntObj instanceof Integer) {
+                          int newCount = ((Integer) cntObj).intValue();
+                          if (pos >= 0 && pos < newCount) {
+                              XposedHelpers.callMethod(adapter, "notifyItemRangeChanged", pos, Math.min(20, newCount - pos));
+                          }
+                      }
+                  } catch (Throwable ignored) {
+                      try {
+                          XposedHelpers.callMethod(adapter, "notifyDataSetChanged");
+                      } catch (Throwable ignored2) {}
+                  }
+              }
+
+              private static boolean tryRemoveFromListOwner(Object adapter, Object owner, int pos, int dataPos, int expectedSize) {
+                  Class<?> cls = owner.getClass();
+                  while (cls != null && cls != Object.class && !cls.getName().startsWith("androidx.recyclerview") && !cls.getName().startsWith("java.")) {
+                      for (java.lang.reflect.Field f : cls.getDeclaredFields()) {
+                          if (!List.class.isAssignableFrom(f.getType())) continue;
+                          try {
+                              f.setAccessible(true);
+                              Object val = f.get(owner);
+                              if (!(val instanceof List)) continue;
+                              List<?> list = (List<?>) val;
+                              if (dataPos < 0 || dataPos >= list.size()) continue;
+                              if (expectedSize > 0 && Math.abs(list.size() - expectedSize) > 2) continue;
+                              try {
+                                  list.remove(dataPos);
+                                  notifyAdapterRemoved(adapter, pos);
+                                  if (io.github.ysl_ovo.douyuplus.DouyuPlusConfig.isDebugModeEnabled()) {
+                                      Log.i(TAG, "[GridAdRemove] owner=" + owner.getClass().getName()
+                                              + " field=" + f.getName() + " pos=" + pos + " dataPos=" + dataPos);
+                                  }
+                                  return true;
+                              } catch (UnsupportedOperationException uoe) {
+                                  java.util.ArrayList<Object> copy = new java.util.ArrayList<Object>(list);
+                                  copy.remove(dataPos);
+                                  try {
+                                      XposedHelpers.callMethod(owner, "submitList", copy);
+                                      return true;
+                                  } catch (Throwable ignored) {}
+                                  try {
+                                      XposedHelpers.callMethod(adapter, "submitList", copy);
+                                      return true;
+                                  } catch (Throwable ignored) {}
+                              }
+                          } catch (Throwable ignored) {}
+                      }
+                      cls = cls.getSuperclass();
+                  }
+                  return false;
+              }
+
+              private static boolean removeItemFromAdapterList(Object adapter, int pos) {
+                  return removeItemFromAdapterList(adapter, pos, 0);
+              }
+
+              private static boolean removeItemFromAdapterList(Object adapter, int pos, int depth) {
+                  if (adapter == null || pos < 0 || depth > 3) return false;
+
+                  // 1. Unwrap ConcatAdapter (getAdapters)
+                  try {
+                      Object childAdapters = XposedHelpers.callMethod(adapter, "getAdapters");
+                      if (childAdapters instanceof List) {
+                          int offset = pos;
+                          for (Object child : (List<?>) childAdapters) {
+                              if (child == null) continue;
+                              int cnt = ((Integer) XposedHelpers.callMethod(child, "getItemCount")).intValue();
+                              if (offset < cnt) {
+                                  return removeItemFromAdapterList(child, offset, depth + 1);
+                              }
+                              offset -= cnt;
+                          }
+                      }
+                  } catch (Throwable ignored) {}
+
+                  int itemCount = -1;
+                  try {
+                      Object cntObj = XposedHelpers.callMethod(adapter, "getItemCount");
+                      if (cntObj instanceof Integer) itemCount = ((Integer) cntObj).intValue();
+                  } catch (Throwable ignored) {}
+
+                  int headerCount = getAdapterHeaderCount(adapter);
+                  int dataPos = pos - headerCount;
+                  if (dataPos < 0) return false;
+                  int expectedSize = (itemCount > headerCount) ? (itemCount - headerCount) : -1;
+
+                  // 2. Direct / superclass List fields on adapter (strict size match first, then relaxed)
+                  if (tryRemoveFromListOwner(adapter, adapter, pos, dataPos, expectedSize)) return true;
+                  if (expectedSize > 0 && tryRemoveFromListOwner(adapter, adapter, pos, dataPos, -1)) return true;
+
+                  // 3. Unwrap wrapper adapter or nested delegate / AsyncListDiffer (1 hop)
+                  Class<?> cls = adapter.getClass();
+                  while (cls != null && cls != Object.class && !cls.getName().startsWith("androidx.recyclerview")) {
+                      for (java.lang.reflect.Field f : cls.getDeclaredFields()) {
+                          try {
+                              Class<?> ft = f.getType();
+                              if (ft.isPrimitive() || ft == String.class || List.class.isAssignableFrom(ft)) continue;
+                              f.setAccessible(true);
+                              Object val = f.get(adapter);
+                              if (val == null || val == adapter) continue;
+                              String fn = val.getClass().getName();
+                              if (fn.startsWith("android.") || fn.startsWith("java.")) continue;
+                              if (fn.contains("Adapter")) {
+                                  if (removeItemFromAdapterList(val, dataPos, depth + 1)) {
+                                      notifyAdapterRemoved(adapter, pos);
+                                      return true;
+                                  }
+                              } else if (fn.contains("Differ") || fn.contains("Delegate") || fn.contains("Data") || fn.contains("Helper") || fn.contains("douyu")) {
+                                  if (tryRemoveFromListOwner(adapter, val, pos, dataPos, expectedSize)) return true;
+                              }
+                          } catch (Throwable ignored) {}
+                      }
+                      cls = cls.getSuperclass();
+                  }
+
+                  // 4. Fallback: adapter.remove(dataPos) / removeAt(dataPos)
+                  for (String rmMethod : new String[]{"removeAt", "remove"}) {
+                      try {
+                          XposedHelpers.callMethod(adapter, rmMethod, dataPos);
+                          return true;
+                      } catch (Throwable ignored) {}
+                  }
+                  return false;
+              }""",
+          )
+          print("WHITEBOX_PATCH_OK")
+          PYEOF
+      - name: Commit and cleanup workflow
+        run: |
+          git rm -f .github/workflows/batch_patch_douyuplus.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Fix blank white grid slot left by hidden ad cards in Follow/Grid feeds"
+          git push
