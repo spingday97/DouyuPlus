@@ -1,1 +1,53 @@
+name: Batch Patch DouyuPlus
 
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Add 1080p/2K capture button to Xingzhi floating panel
+        run: |
+          python3 - << 'PYEOF'
+          import os
+          path = os.path.join(os.environ.get("PATCH_ROOT", "DouyuPlus"), "app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/XingzhiHook.java")
+          text = open(path, "r", encoding="utf-8").read()
+
+          a1 = "        private Button sharpnessBtn;"
+          r1 = "        private Button sharpnessBtn;\n        private Button captureResBtn;"
+          assert text.count(a1) == 1, "a1 mismatch"
+          text = text.replace(a1, r1, 1)
+
+          a2 = "            bodyLayout.addView(sharpnessBtn, btnLp(act));"
+          r2 = (
+              "            bodyLayout.addView(sharpnessBtn, btnLp(act));\n\n"
+              "            boolean cap2kInit = DouyuPlusConfig.isXingzhiCapture2kEnabled();\n"
+              "            captureResBtn = makeBtn(act, cap2kInit ? \"抓取：2K\" : \"抓取：1080p\", \"#F2F7F5\", Color.parseColor(\"#154737\"));\n"
+              "            captureResBtn.setOnClickListener(v -> {\n"
+              "                boolean next = !DouyuPlusConfig.isXingzhiCapture2kEnabled();\n"
+              "                DouyuPlusConfig.setEnabled(act, DouyuPlusConfig.KEY_XINGZHI_CAPTURE_2K, next);\n"
+              "                captureResBtn.setText(next ? \"抓取：2K\" : \"抓取：1080p\");\n"
+              "            });\n"
+              "            bodyLayout.addView(captureResBtn, btnLp(act));"
+          )
+          assert text.count(a2) == 1, "a2 mismatch"
+          text = text.replace(a2, r2, 1)
+
+          open(path, "w", encoding="utf-8").write(text)
+          print("PANEL_BTN_PATCH_OK")
+          PYEOF
+      - name: Commit and clean up workflow
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -f .github/workflows/batch_patch_douyuplus.yml
+          git add -A
+          git commit -m "feat(xingzhi): add 1080p/2K capture toggle button directly in floating panel"
+          git push origin main
