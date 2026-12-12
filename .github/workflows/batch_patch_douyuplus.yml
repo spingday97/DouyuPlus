@@ -1,0 +1,231 @@
+name: Batch Patch DouyuPlus
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Optimize Xingzhi 2.0.7 stability and GPU perf
+        run: |
+          python3 - << 'PYEOF'
+          import os
+
+          def replace_exact(path, old, new):
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read()
+              if old not in text:
+                  raise AssertionError("ANCHOR NOT FOUND in " + path + ": " + repr(old[:100]))
+              if text.count(old) > 1:
+                  raise AssertionError("ANCHOR NOT UNIQUE in " + path + ": " + repr(old[:100]))
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(text.replace(old, new, 1))
+
+          base = os.environ.get("PATCH_BASE", "DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks")
+
+          # 1. XingzhiRenderer.java
+          r = os.path.join(base, "XingzhiRenderer.java")
+
+          replace_exact(
+              r,
+              "    private EGLConfig eglConfig = null;\n    private boolean initialized = false;",
+              "    private EGLConfig eglConfig = null;\n    private SurfaceTexture currentSurface = null;\n    private int sourceW = 0;\n    private int sourceH = 0;\n    private boolean initialized = false;",
+          )
+
+          replace_exact(
+              r,
+              "    private String uploadedTableId = null;\n    private String lastValidId = null;\n    private boolean lastValidFine = false;\n    private long lastValidAt = 0L;",
+              "    private String uploadedTableId = null;",
+          )
+
+          replace_exact(
+              r,
+              "            uploadedTableId = null;\n            initialized = true;",
+              "            currentSurface = surfaceTexture;\n            sourceW = 0;\n            sourceH = 0;\n            uploadedTableId = null;\n            initialized = true;",
+          )
+
+          replace_exact(
+              r,
+              "            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surfaceTexture, surfAttribs, 0);\n"
+              "            if (eglSurface == EGL14.EGL_NO_SURFACE || !EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {\n"
+              "                init(surfaceTexture);\n"
+              "            }",
+              "            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surfaceTexture, surfAttribs, 0);\n"
+              "            if (eglSurface == EGL14.EGL_NO_SURFACE || !EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {\n"
+              "                init(surfaceTexture);\n"
+              "            } else {\n"
+              "                currentSurface = surfaceTexture;\n"
+              "            }",
+          )
+
+          replace_exact(
+              r,
+              "            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);\n"
+              "            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);\n"
+              "            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0);",
+              "            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);\n"
+              "            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);\n"
+              "            if (bw == sourceW && bh == sourceH) {\n"
+              "                GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, source);\n"
+              "            } else {\n"
+              "                GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0);\n"
+              "                sourceW = bw;\n"
+              "                sourceH = bh;\n"
+              "            }",
+          )
+
+          replace_exact(
+              r,
+              "            String id = probe.id;\n"
+              "            boolean fine = probe.fine;\n"
+              "            lastValidId = id;\n"
+              "            lastValidFine = fine;\n"
+              "            lastValidAt = System.currentTimeMillis();",
+              "            String id = probe.id;\n"
+              "            boolean fine = probe.fine;",
+          )
+
+          replace_exact(
+              r,
+              "    public void release() {\n"
+              "        initialized = false;\n"
+              "        uploadedTableId = null;\n"
+              "        lastValidId = null;\n"
+              "        lastValidAt = 0L;",
+              "    public void releaseIfMatches(SurfaceTexture surfaceTexture) {\n"
+              "        if (surfaceTexture != null && surfaceTexture == currentSurface) {\n"
+              "            release();\n"
+              "        }\n"
+              "    }\n\n"
+              "    public void release() {\n"
+              "        initialized = false;\n"
+              "        currentSurface = null;\n"
+              "        sourceW = 0;\n"
+              "        sourceH = 0;\n"
+              "        uploadedTableId = null;",
+          )
+
+          # 2. XingzhiHook.java
+          h = os.path.join(base, "XingzhiHook.java")
+
+          replace_exact(
+              h,
+              "        private final XingzhiRenderer renderer = new XingzhiRenderer();\n        private Bitmap captureBitmap;",
+              "        private final XingzhiRenderer renderer = new XingzhiRenderer();\n        private Bitmap captureBitmap;\n        private final int[] vLoc = new int[2];\n        private final int[] pLoc = new int[2];",
+          )
+
+          replace_exact(
+              h,
+              "        void pauseCapture() {\n"
+              "            paused = true;\n"
+              "            if (overlayView != null) overlayView.setAlpha(0f);\n"
+              "        }",
+              "        void pauseCapture() {\n"
+              "            paused = true;\n"
+              "            if (overlayView != null) overlayView.setAlpha(0f);\n"
+              "            if (coverView != null) coverView.setVisibility(View.GONE);\n"
+              "        }",
+          )
+
+          replace_exact(
+              h,
+              "        void resumeCapture() {\n"
+              "            if (detached) return;\n"
+              "            paused = false;\n"
+              "            frameInFlight = false;",
+              "        void resumeCapture() {\n"
+              "            if (detached) return;\n"
+              "            paused = false;\n"
+              "            frameInFlight = false;\n"
+              "            if (coverView != null) coverView.setVisibility(View.VISIBLE);",
+          )
+
+          replace_exact(
+              h,
+              "            float wantAlpha = (collapsed && active) ? 0.32f : 1.0f;\n"
+              "            if (Math.abs(panelRoot.getAlpha() - wantAlpha) > 0.01f) {\n"
+              "                panelRoot.setAlpha(wantAlpha);\n"
+              "            }\n"
+              "        }",
+              "            float wantAlpha = (collapsed && active) ? 0.32f : 1.0f;\n"
+              "            if (Math.abs(panelRoot.getAlpha() - wantAlpha) > 0.01f) {\n"
+              "                panelRoot.setAlpha(wantAlpha);\n"
+              "            }\n"
+              "            if (act != null && panelRoot.getLayoutParams() instanceof FrameLayout.LayoutParams) {\n"
+              "                boolean isLand = act.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;\n"
+              "                int wantTop = dp(act, isLand ? 16 : 84);\n"
+              "                FrameLayout.LayoutParams flp = (FrameLayout.LayoutParams) panelRoot.getLayoutParams();\n"
+              "                if (flp.topMargin != wantTop) {\n"
+              "                    flp.topMargin = wantTop;\n"
+              "                    panelRoot.setLayoutParams(flp);\n"
+              "                }\n"
+              "            }\n"
+              "        }",
+          )
+
+          replace_exact(
+              h,
+              "                @Override\n"
+              "                public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {\n"
+              "                    glHandler.post(renderer::release);\n"
+              "                    return true;\n"
+              "                }",
+              "                @Override\n"
+              "                public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {\n"
+              "                    glHandler.post(() -> renderer.releaseIfMatches(surface));\n"
+              "                    return true;\n"
+              "                }",
+          )
+
+          replace_exact(
+              h,
+              "            int[] vLoc = new int[2];\n"
+              "            int[] pLoc = new int[2];\n"
+              "            trackedVideoView.getLocationInWindow(vLoc);",
+              "            trackedVideoView.getLocationInWindow(vLoc);",
+          )
+
+          replace_exact(
+              h,
+              "            if (captureBitmap == null || captureBitmap.isRecycled()\n"
+              "                    || captureBitmap.getWidth() != targetW || captureBitmap.getHeight() != targetH) {\n"
+              "                if (captureBitmap != null && !captureBitmap.isRecycled()) captureBitmap.recycle();\n"
+              "                captureBitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);\n"
+              "            }",
+              "            if (captureBitmap == null || captureBitmap.isRecycled()\n"
+              "                    || captureBitmap.getWidth() != targetW || captureBitmap.getHeight() != targetH) {\n"
+              "                final Bitmap oldBmp = captureBitmap;\n"
+              "                captureBitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);\n"
+              "                if (oldBmp != null && !oldBmp.isRecycled()) {\n"
+              "                    glHandler.post(() -> {\n"
+              "                        if (!oldBmp.isRecycled()) oldBmp.recycle();\n"
+              "                    });\n"
+              "                }\n"
+              "            }",
+          )
+
+          replace_exact(
+              h,
+              "                    sMain.post(() -> {\n"
+              "                        if (detached) return;\n"
+              "                        if (overlayView != null) overlayView.setAlpha(0f);\n"
+              "                        setTitle(\"已验证\");",
+              "                    sMain.post(() -> {\n"
+              "                        if (detached) return;\n"
+              "                        if (overlayView != null) overlayView.setAlpha(0f);\n"
+              "                        uncover();\n"
+              "                        setTitle(\"已验证\");",
+          )
+
+          print("OPT_PATCH_OK")
+          PYEOF
+      - name: Commit and cleanup workflow
+        run: |
+          git rm -f .github/workflows/batch_patch_douyuplus.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Fix TextureView/Bitmap races, use texSubImage2D, and adapt landscape pill margin"
+          git push
