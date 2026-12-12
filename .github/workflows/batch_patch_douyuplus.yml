@@ -1,0 +1,63 @@
+name: Batch Patch DouyuPlus
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Optimize Xingzhi renderer, anti-flicker and danmu suffix whitelist
+        run: |
+          python3 - << 'PYEOF'
+          def patch_file(path, replacements):
+              with open(path, 'r', encoding='utf-8') as f:
+                  src = f.read()
+              for old, new in replacements:
+                  if new in src:
+                      print(f'SKIP (already applied) in {path}')
+                      continue
+                  assert old in src, f'ANCHOR NOT FOUND in {path}'
+                  assert src.count(old) == 1, f'ANCHOR NOT UNIQUE in {path}'
+                  src = src.replace(old, new, 1)
+              with open(path, 'w', encoding='utf-8') as f:
+                  f.write(src)
+              print(f'PATCHED {path}')
+
+          # 1. DanmuSuffixHook: 白名单放行「星织」验证弹幕
+          patch_file('DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/DanmuSuffixHook.java', [
+              ('String original = contentObj.toString();',
+               'String original = contentObj.toString();\n                                        if (original.trim().startsWith("星织")) return;'),
+          ])
+
+          # 2. XingzhiRenderer: 瓦片内双线性抗网格 + 瞬时噪声复用上一有效表防花屏
+          patch_file('DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/XingzhiRenderer.java', [
+              ('            + "  vec2 guard=vec2(inset);\\n"\n            + "  vec3 c=sampleFrame(base+clamp(q*tile,guard,tile-guard));\\n"',
+               '            + "  vec2 guard=min(vec2(inset),tile*0.25);\\n"\n            + "  vec2 lo=base+guard;\\n"\n            + "  vec2 hi=base+tile-guard;\\n"\n            + "  vec2 sp=clamp(base+q*tile,lo,hi)-0.5;\\n"\n            + "  vec2 sf=fract(sp);\\n"\n            + "  vec2 i0=clamp(floor(sp),lo,hi);\\n"\n            + "  vec2 i1=clamp(i0+1.0,lo,hi);\\n"\n            + "  vec3 c=mix(mix(sampleFrame(vec2(i0.x,i0.y)),sampleFrame(vec2(i1.x,i0.y)),sf.x),mix(sampleFrame(vec2(i0.x,i1.y)),sampleFrame(vec2(i1.x,i1.y)),sf.x),sf.y);\\n"'),
+              ('    private String uploadedTableId = null;',
+               '    private String uploadedTableId = null;\n    private String lastValidId = null;\n    private boolean lastValidFine = false;\n    private long lastValidAt = 0L;'),
+              ('            int outW = Math.round(aw);\n            int outH = Math.round(ah);\n            if (codes.isEmpty()) {\n                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);\n                return new DrawResult(detected ? "missing" : "marker", null, outW, outH);\n            }\n            if (codes.size() == 2 && !Arrays.equals(codes.get(0), codes.get(1))) {\n                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);\n                return new DrawResult("marker", null, outW, outH);\n            }\n\n            byte[] code = codes.get(0);\n            boolean fine = (code[0] & 0x80) != 0;\n            String id = toHex(code);\n            byte[] tableBytes = tables.get(id);',
+               '            int outW = Math.round(aw);\n            int outH = Math.round(ah);\n            String id = null;\n            boolean fine = false;\n            String transientIssue = null;\n            if (codes.isEmpty()) {\n                transientIssue = detected ? "missing" : "marker";\n            } else if (codes.size() == 2 && !Arrays.equals(codes.get(0), codes.get(1))) {\n                transientIssue = "marker";\n            } else {\n                byte[] code = codes.get(0);\n                fine = (code[0] & 0x80) != 0;\n                id = toHex(code);\n            }\n            if (transientIssue != null) {\n                // 1.5秒内遇到单帧同步条噪声或切表过渡时，沿用上一有效表继续渲染，避免频繁闪烁花屏\n                if (lastValidId != null && tables.containsKey(lastValidId)\n                        && System.currentTimeMillis() - lastValidAt < 1500L) {\n                    id = lastValidId;\n                    fine = lastValidFine;\n                } else {\n                    GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);\n                    return new DrawResult(transientIssue, null, outW, outH);\n                }\n            } else {\n                lastValidId = id;\n                lastValidFine = fine;\n                lastValidAt = System.currentTimeMillis();\n            }\n            byte[] tableBytes = tables.get(id);'),
+              ('GLES30.glUniform1f(displayProg.uInset, 1.51f);',
+               'GLES30.glUniform1f(displayProg.uInset, 2.0f);'),
+              ('        uploadedTableId = null;',
+               '        uploadedTableId = null;\n        lastValidId = null;\n        lastValidAt = 0L;'),
+          ])
+
+          # 3. XingzhiHook: 1080p 原画级抓帧防降采样串色 + 更高帧率 + 防闪断
+          patch_file('DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/XingzhiHook.java', [
+              ('sMain.postDelayed(this, 33);',
+               'sMain.postDelayed(this, 20);'),
+              ('            int targetW = vw;\n            int targetH = vh;\n            if (targetW > 1280) {\n                float scale = 1280f / targetW;\n                targetW = 1280;\n                targetH = Math.max(1, Math.round(vh * scale));\n            }',
+               '            int targetW = vw;\n            int targetH = vh;\n            // 按原画 1920 宽抓取 Surface 原始缓冲，避免竖屏降采样导致瓦片边缘串色和同步条模糊\n            if (vw >= vh) {\n                targetW = 1920;\n                targetH = Math.max(1, Math.round(1920f * vh / vw));\n            } else if (targetH < 1080) {\n                targetH = 1080;\n                targetW = Math.max(1, Math.round(1080f * vw / vh));\n            }'),
+          ])
+          PYEOF
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git rm -f .github/workflows/batch_patch_douyuplus.yml || true
+          git add -A
+          git diff --cached --quiet || git commit -m "fix(xingzhi): eliminate grid seams, prevent flicker, whitelist danmu suffix"
+          git push
