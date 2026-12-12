@@ -17,25 +17,10 @@ jobs:
         run: |
           python3 - << 'PYEOF'
           import os
-
-          path = os.path.join(
-              os.environ.get("PATCH_ROOT", "DouyuPlus"),
-              "app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/SettingsHook.java",
-          )
-          with open(path, "r", encoding="utf-8") as f:
-              text = f.read()
-          old = '''        addToggle(
-                  activity,
-                  root,
-                  "星织 · 2K 原画抓取",'''
-          new = '''        addSwitchRow(
-                  activity,
-                  root,
-                  "星织 · 2K 原画抓取",'''
-          assert old in text, "ANCHOR NOT FOUND"
-          assert text.count(old) == 1, "ANCHOR NOT UNIQUE"
-          with open(path, "w", encoding="utf-8") as f:
-              f.write(text.replace(old, new, 1))
+          path = os.path.join(os.environ.get("PATCH_ROOT", "DouyuPlus"), "app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/SettingsHook.java")
+          text = open(path, "r", encoding="utf-8").read()
+          assert text.count("addToggle(") == 1, "expected 1 addToggle("
+          open(path, "w", encoding="utf-8").write(text.replace("addToggle(", "addSwitchRow(", 1))
           print("FIX_SWITCH_ROW_OK")
           PYEOF
       - name: Commit and clean up workflow
