@@ -1,0 +1,413 @@
+package io.github.ysl_ovo.douyuplus.hooks;
+
+import android.graphics.Bitmap;
+import android.graphics.SurfaceTexture;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES30;
+import android.opengl.GLUtils;
+import android.util.Log;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * OpenGL ES 3.0 实时画面还原渲染器（1:1 移植自星织 2.0.2 WebGL 2 Shader）。
+ */
+public class XingzhiRenderer {
+    private static final String TAG = "DouyuPlus_XingzhiGL";
+
+    private static final String VERTEX_SHADER =
+            "#version 300 es\n"
+            + "void main(){\n"
+            + "  vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);\n"
+            + "  gl_Position=vec4(p*2.-1.,0.,1.);\n"
+            + "}\n";
+
+    private static final String FRAGMENT_COMMON =
+            "#version 300 es\n"
+            + "precision highp float;\n"
+            + "precision highp int;\n"
+            + "precision highp sampler2D;\n"
+            + "uniform sampler2D frame, layoutMap;\n"
+            + "uniform vec2 size;\n"
+            + "uniform vec4 area;\n"
+            + "uniform float split, inset;\n"
+            + "out vec4 pixel;\n"
+            + "ivec4 cell(vec2 p){ return ivec4(texelFetch(layoutMap,ivec2(p),0)*255.+0.5); }\n"
+            + "vec3 permute(vec3 c,int k){\n"
+            + "  if(k>=6) c=1.-c;\n"
+            + "  k=k%6;\n"
+            + "  if(k==1) return c.gbr;\n"
+            + "  if(k==2) return c.brg;\n"
+            + "  if(k==3) return c.rbg;\n"
+            + "  if(k==4) return c.grb;\n"
+            + "  if(k==5) return c.bgr;\n"
+            + "  return c;\n"
+            + "}\n"
+            + "vec3 sampleFrame(vec2 p){\n"
+            + "  ivec2 dim=textureSize(frame,0);\n"
+            + "  return texelFetch(frame,clamp(ivec2(floor(p)),ivec2(0),dim-1),0).rgb;\n"
+            + "}\n";
+
+    private static final String SAMPLE_PASS =
+            "void main(){\n"
+            + "  vec3 s=vec3(0.);\n"
+            + "  for(int j=-1;j<=1;j++)\n"
+            + "    for(int i=-1;i<=1;i++)\n"
+            + "      s+=sampleFrame(area.xy+area.zw*(vec2(gl_FragCoord.x,0.5)+vec2(i,j)*0.19)/vec2(80.,45.));\n"
+            + "  pixel=vec4(s/9.,1.);\n"
+            + "}\n";
+
+    private static final String DISPLAY_PASS =
+            "void main(){\n"
+            + "  vec2 uv=gl_FragCoord.xy/size;\n"
+            + "  uv.y=1.-uv.y;\n"
+            + "  if(uv.x<split){\n"
+            + "    pixel=vec4(sampleFrame(area.xy+uv*area.zw),1.);\n"
+            + "    return;\n"
+            + "  }\n"
+            + "  vec2 grid=vec2(textureSize(layoutMap,0));\n"
+            + "  vec2 p=uv*grid;\n"
+            + "  ivec4 m=cell(floor(p));\n"
+            + "  vec2 q=fract(p);\n"
+            + "  if((m.b&4)!=0) q.y=1.-q.y;\n"
+            + "  if((m.b&2)!=0) q.x=1.-q.x;\n"
+            + "  if((m.b&1)!=0) q=q.yx;\n"
+            + "  vec2 tile=area.zw*vec2(1.,44./45.)/grid;\n"
+            + "  vec2 base=area.xy+vec2(0.,area.w/45.)+vec2(m.xy)*tile;\n"
+            + "  vec2 guard=vec2(inset);\n"
+            + "  vec3 c=sampleFrame(base+clamp(q*tile,guard,tile-guard));\n"
+            + "  int k=m.a%6;\n"
+            + "  int inv=m.a+(k==1?1:(k==2?-1:0));\n"
+            + "  pixel=vec4(permute(c,inv),1.);\n"
+            + "}\n";
+
+    public static final class DrawResult {
+        public final String issue;
+        public final String id;
+        public final int width;
+        public final int height;
+
+        public DrawResult(String issue, String id, int width, int height) {
+            this.issue = issue;
+            this.id = id;
+            this.width = width;
+            this.height = height;
+        }
+    }
+
+    private static final class ProgramInfo {
+        int program;
+        int uSize;
+        int uArea;
+        int uSplit;
+        int uInset;
+    }
+
+    private EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;
+    private EGLContext eglContext = EGL14.EGL_NO_CONTEXT;
+    private EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;
+    private boolean initialized = false;
+
+    private ProgramInfo sampleProg;
+    private ProgramInfo displayProg;
+    private int sourceTex;
+    private int inverseTex;
+    private int markerTex;
+    private int fbo;
+
+    private final ByteBuffer markerBuf = ByteBuffer.allocateDirect(80 * 4).order(ByteOrder.nativeOrder());
+    private final byte[] rowBytes = new byte[80 * 4];
+    private String uploadedTableId = null;
+
+    public boolean init(SurfaceTexture surfaceTexture) {
+        release();
+        try {
+            eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            if (eglDisplay == EGL14.EGL_NO_DISPLAY) return false;
+            int[] version = new int[2];
+            if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) return false;
+
+            int[] configAttribs = {
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_NONE
+            };
+            EGLConfig[] configs = new EGLConfig[1];
+            int[] numConfigs = new int[1];
+            if (!EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] <= 0) {
+                return false;
+            }
+            int[] ctxAttribs = {
+                    EGL14.EGL_CONTEXT_CLIENT_VERSION, 3,
+                    EGL14.EGL_NONE
+            };
+            eglContext = EGL14.eglCreateContext(eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0);
+            if (eglContext == EGL14.EGL_NO_CONTEXT) return false;
+
+            int[] surfAttribs = {EGL14.EGL_NONE};
+            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], surfaceTexture, surfAttribs, 0);
+            if (eglSurface == EGL14.EGL_NO_SURFACE) return false;
+
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) return false;
+
+            GLES30.glDisable(GLES30.GL_DITHER);
+            sampleProg = buildProgram(FRAGMENT_COMMON + SAMPLE_PASS);
+            displayProg = buildProgram(FRAGMENT_COMMON + DISPLAY_PASS);
+            if (sampleProg == null || displayProg == null) return false;
+
+            sourceTex = createTexture();
+            inverseTex = createTexture();
+            markerTex = createTexture();
+
+            int[] fbos = new int[1];
+            GLES30.glGenFramebuffers(1, fbos, 0);
+            fbo = fbos[0];
+
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, markerTex);
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, 80, 1, 0,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
+
+            ByteBuffer onePx = ByteBuffer.allocateDirect(4);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inverseTex);
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, 1, 1, 0,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, onePx);
+
+            uploadedTableId = null;
+            initialized = true;
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "EGL/GLES3 init failed", t);
+            release();
+            return false;
+        }
+    }
+
+    public boolean isInitialized() {
+        return initialized;
+    }
+
+    public DrawResult draw(Bitmap source, float cropX, float cropY, float cropW, float cropH,
+                           Map<String, byte[]> tables, Set<String> wantIds) {
+        if (!initialized || source == null || source.isRecycled()) {
+            return new DrawResult("error", null, 0, 0);
+        }
+        try {
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+                return new DrawResult("error", null, 0, 0);
+            }
+            int bw = source.getWidth();
+            int bh = source.getHeight();
+            if (bw <= 0 || bh <= 0) return new DrawResult("error", null, 0, 0);
+
+            float ax = cropX * bw;
+            float ay = cropY * bh;
+            float aw = cropW * bw;
+            float ah = cropH * bh;
+
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, source, 0);
+
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                    GLES30.GL_TEXTURE_2D, markerTex, 0);
+            GLES30.glViewport(0, 0, 80, 1);
+            GLES30.glUseProgram(sampleProg.program);
+            GLES30.glUniform2f(sampleProg.uSize, 80f, 1f);
+            GLES30.glUniform4f(sampleProg.uArea, ax, ay, aw, ah);
+            GLES30.glUniform1f(sampleProg.uSplit, 0f);
+            GLES30.glUniform1f(sampleProg.uInset, 0f);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+
+            markerBuf.rewind();
+            GLES30.glReadPixels(0, 0, 80, 1, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, markerBuf);
+            markerBuf.rewind();
+            markerBuf.get(rowBytes);
+
+            List<byte[]> codes = new ArrayList<>(2);
+            boolean detected = false;
+            for (int half = 0; half < 2; half++) {
+                byte[] data = new byte[5];
+                int hi = 0, lo = 0;
+                boolean clear = true;
+                for (int i = 0; i < 40; i++) {
+                    int j = (half * 40 + i) * 4;
+                    int avg = ((rowBytes[j] & 0xFF) + (rowBytes[j + 1] & 0xFF) + (rowBytes[j + 2] & 0xFF)) / 3;
+                    if (avg > 84 && avg < 171) clear = false;
+                    if (avg >= 128) {
+                        data[i >> 3] |= (byte) (128 >> (i % 8));
+                        hi++;
+                    } else {
+                        lo++;
+                    }
+                }
+                if (!clear || hi == 0 || lo == 0) continue;
+                detected = true;
+                String id = toHex(data);
+                wantIds.add(id);
+                if (tables.containsKey(id)) {
+                    codes.add(data);
+                }
+            }
+
+            int outW = Math.round(aw);
+            int outH = Math.round(ah);
+            if (codes.isEmpty()) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                return new DrawResult(detected ? "missing" : "marker", null, outW, outH);
+            }
+            if (codes.size() == 2 && !Arrays.equals(codes.get(0), codes.get(1))) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                return new DrawResult("marker", null, outW, outH);
+            }
+
+            byte[] code = codes.get(0);
+            boolean fine = (code[0] & 0x80) != 0;
+            String id = toHex(code);
+            byte[] tableBytes = tables.get(id);
+            if (tableBytes == null) {
+                GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+                return new DrawResult("missing", id, outW, outH);
+            }
+
+            if (!id.equals(uploadedTableId)) {
+                int mapW = fine ? 80 : 40;
+                int mapH = fine ? 44 : 22;
+                if (tableBytes.length == mapW * mapH * 4) {
+                    ByteBuffer mapBuf = ByteBuffer.allocateDirect(tableBytes.length);
+                    mapBuf.put(tableBytes);
+                    mapBuf.position(0);
+                    GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+                    GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inverseTex);
+                    GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, mapW, mapH, 0,
+                            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, mapBuf);
+                    uploadedTableId = id;
+                }
+            }
+
+            int[] dims = new int[2];
+            EGL14.eglQuerySurface(eglDisplay, eglSurface, EGL14.EGL_WIDTH, dims, 0);
+            EGL14.eglQuerySurface(eglDisplay, eglSurface, EGL14.EGL_HEIGHT, dims, 1);
+            int surfW = Math.max(1, dims[0]);
+            int surfH = Math.max(1, dims[1]);
+
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+            GLES30.glViewport(0, 0, surfW, surfH);
+            GLES30.glUseProgram(displayProg.program);
+            GLES30.glUniform2f(displayProg.uSize, surfW, surfH);
+            GLES30.glUniform4f(displayProg.uArea, ax, ay, aw, ah);
+            GLES30.glUniform1f(displayProg.uSplit, 0f);
+            GLES30.glUniform1f(displayProg.uInset, 1.51f);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTex);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inverseTex);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+
+            EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+            return new DrawResult(null, id, outW, outH);
+        } catch (Throwable t) {
+            Log.w(TAG, "draw error", t);
+            return new DrawResult("error", null, 0, 0);
+        }
+    }
+
+    public void release() {
+        initialized = false;
+        uploadedTableId = null;
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            try {
+                EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglSurface);
+                if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext);
+                EGL14.eglTerminate(eglDisplay);
+            } catch (Throwable ignored) {}
+        }
+        eglDisplay = EGL14.EGL_NO_DISPLAY;
+        eglContext = EGL14.EGL_NO_CONTEXT;
+        eglSurface = EGL14.EGL_NO_SURFACE;
+        sampleProg = null;
+        displayProg = null;
+    }
+
+    private ProgramInfo buildProgram(String fragSrc) {
+        int vs = compileShader(GLES30.GL_VERTEX_SHADER, VERTEX_SHADER);
+        int fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fragSrc);
+        if (vs == 0 || fs == 0) return null;
+        int prog = GLES30.glCreateProgram();
+        GLES30.glAttachShader(prog, vs);
+        GLES30.glAttachShader(prog, fs);
+        GLES30.glLinkProgram(prog);
+        GLES30.glDeleteShader(vs);
+        GLES30.glDeleteShader(fs);
+        int[] linked = new int[1];
+        GLES30.glGetProgramiv(prog, GLES30.GL_LINK_STATUS, linked, 0);
+        if (linked[0] == 0) {
+            Log.e(TAG, "Program link error: " + GLES30.glGetProgramInfoLog(prog));
+            GLES30.glDeleteProgram(prog);
+            return null;
+        }
+        GLES30.glUseProgram(prog);
+        ProgramInfo info = new ProgramInfo();
+        info.program = prog;
+        info.uSize = GLES30.glGetUniformLocation(prog, "size");
+        info.uArea = GLES30.glGetUniformLocation(prog, "area");
+        info.uSplit = GLES30.glGetUniformLocation(prog, "split");
+        info.uInset = GLES30.glGetUniformLocation(prog, "inset");
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(prog, "frame"), 0);
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(prog, "layoutMap"), 1);
+        return info;
+    }
+
+    private int compileShader(int type, String src) {
+        int s = GLES30.glCreateShader(type);
+        GLES30.glShaderSource(s, src);
+        GLES30.glCompileShader(s);
+        int[] ok = new int[1];
+        GLES30.glGetShaderiv(s, GLES30.GL_COMPILE_STATUS, ok, 0);
+        if (ok[0] == 0) {
+            Log.e(TAG, "Shader compile error: " + GLES30.glGetShaderInfoLog(s));
+            GLES30.glDeleteShader(s);
+            return 0;
+        }
+        return s;
+    }
+
+    private int createTexture() {
+        int[] ids = new int[1];
+        GLES30.glGenTextures(1, ids, 0);
+        int id = ids[0];
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+        return id;
+    }
+
+    private static String toHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format(Locale.ROOT, "%02x", b & 0xFF));
+        }
+        return sb.toString();
+    }
+}

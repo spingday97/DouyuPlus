@@ -1,0 +1,1076 @@
+package io.github.ysl_ovo.douyuplus.hooks;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.SurfaceTexture;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.util.Base64;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.PixelCopy;
+import android.view.Surface;
+import android.view.SurfaceView;
+import android.view.TextureView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.lang.ref.WeakReference;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedHelpers;
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import io.github.ysl_ovo.douyuplus.DouyuPlusConfig;
+
+/**
+ * 星织 · 斗鱼 11921577 直播间客户端原生画面还原 Hook
+ */
+public class XingzhiHook {
+    private static final String TAG = "DouyuPlus_Xingzhi";
+    private static final String TARGET_RID = "11921577";
+    private static final String OVERLAY_TAG = "xingzhi_overlay";
+    private static final String PANEL_TAG = "xingzhi_panel";
+    private static final String[] ENDPOINTS = {
+            "https://bc.qxdev.top/xingzhi/v2/",
+            "https://xingzhi-live-gate.hanniber123.chatgpt.site/v2/"
+    };
+
+    private static final Handler sMain = new Handler(Looper.getMainLooper());
+    private static final ExecutorService sNetPool = Executors.newSingleThreadExecutor();
+    private static volatile ClassLoader sClassLoader;
+
+    private static Session sSession;
+
+    public static void hook(final XC_LoadPackage.LoadPackageParam lpparam) {
+        sClassLoader = lpparam.classLoader;
+
+        try {
+            Class<?> neuronCls = XposedHelpers.findClassIfExists(
+                    "com.douyu.module.player.p.rambodefinition.RamboDefinitionNeuron",
+                    lpparam.classLoader);
+            Class<?> rtmpInfoCls = XposedHelpers.findClassIfExists(
+                    "com.douyu.sdk.playerframework.business.live.liveuser.beans.RoomRtmpInfo",
+                    lpparam.classLoader);
+            if (neuronCls != null && rtmpInfoCls != null) {
+                XposedHelpers.findAndHookMethod(neuronCls, "lC", rtmpInfoCls, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!DouyuPlusConfig.isXingzhiEnabled()) return;
+                        try {
+                            Object rtmpInfo = param.args[0];
+                            String rid = rtmpInfo != null ? (String) XposedHelpers.getObjectField(rtmpInfo, "roomId") : null;
+                            Object actObj = XposedHelpers.callMethod(param.thisObject, "lE");
+                            if (actObj instanceof Activity) {
+                                final Activity act = (Activity) actObj;
+                                final String finalRid = rid;
+                                sMain.post(() -> onRoomSignal(act, finalRid));
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Hook RamboDefinitionNeuron.lC failed", t);
+        }
+
+        try {
+            XposedHelpers.findAndHookMethod(Activity.class, "onResume", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (!DouyuPlusConfig.isXingzhiEnabled()) return;
+                    Activity act = (Activity) param.thisObject;
+                    if (!isPlayerActivity(act)) return;
+                    sMain.postDelayed(() -> {
+                        if (!act.isFinishing() && !act.isDestroyed()) {
+                            onRoomSignal(act, resolveGlobalRoomId(act));
+                        }
+                    }, 600);
+                }
+            });
+
+            XposedHelpers.findAndHookMethod(Activity.class, "onPause", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    Activity act = (Activity) param.thisObject;
+                    if (sSession != null && sSession.isFor(act)) {
+                        sSession.pauseCapture();
+                    }
+                }
+            });
+
+            XposedHelpers.findAndHookMethod(Activity.class, "onDestroy", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    Activity act = (Activity) param.thisObject;
+                    if (sSession != null && sSession.isFor(act)) {
+                        sSession.detach();
+                        sSession = null;
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "Hook Activity lifecycle failed", t);
+        }
+
+        Log.i(TAG, "XingzhiHook installed for room " + TARGET_RID);
+    }
+
+    private static boolean isPlayerActivity(Activity act) {
+        if (act == null) return false;
+        String name = act.getClass().getName();
+        return name.contains("RamboPlayerActivity") || name.contains("PlayerActivity");
+    }
+
+    private static String resolveGlobalRoomId(Activity act) {
+        try {
+            if (sClassLoader != null) {
+                Class<?> mgrCls = XposedHelpers.findClassIfExists(
+                        "com.douyu.sdk.playerframework.business.manager.RoomInfoManager", sClassLoader);
+                if (mgrCls != null) {
+                    Object mgr = XposedHelpers.callStaticMethod(mgrCls, "k");
+                    if (mgr != null) {
+                        Object rid = XposedHelpers.callMethod(mgr, "r");
+                        if (rid != null && !TextUtils.isEmpty(rid.toString())) {
+                            return rid.toString();
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (act != null && act.getIntent() != null && act.getIntent().getExtras() != null) {
+                for (String key : new String[]{"room_id", "roomId", "rid"}) {
+                    Object v = act.getIntent().getExtras().get(key);
+                    if (v != null && !TextUtils.isEmpty(v.toString())) return v.toString();
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static void onRoomSignal(Activity act, String rid) {
+        if (act == null || act.isFinishing() || act.isDestroyed()) return;
+        if (TextUtils.isEmpty(rid)) {
+            rid = resolveGlobalRoomId(act);
+        }
+        if (TARGET_RID.equals(rid)) {
+            if (sSession != null && sSession.isFor(act)) {
+                sSession.resumeCapture();
+                return;
+            }
+            if (sSession != null) {
+                sSession.detach();
+                sSession = null;
+            }
+            sSession = new Session(act);
+            sSession.attachPanel();
+        } else {
+            if (sSession != null && sSession.isFor(act)) {
+                sSession.detach();
+                sSession = null;
+            }
+        }
+    }
+
+    private static final class AuthState {
+        final String sid;
+        final String uidHash;
+        final String secret;
+        final long start;
+
+        AuthState(String sid, String uidHash, String secret, long start) {
+            this.sid = sid;
+            this.uidHash = uidHash;
+            this.secret = secret;
+            this.start = start;
+        }
+    }
+
+    private static final class Session {
+        private final WeakReference<Activity> actRef;
+        private LinearLayout panelRoot;
+        private LinearLayout bodyLayout;
+        private TextView titleTv;
+        private TextView toggleTv;
+        private EditText uidInput;
+        private Button startBtn;
+        private Button copyBtn;
+        private Button lockBtn;
+        private TextView stateTv;
+
+        private TextureView overlayView;
+        private View trackedVideoView;
+        private View.OnLayoutChangeListener videoLayoutListener;
+
+        private HandlerThread glThread;
+        private Handler glHandler;
+        private HandlerThread copyThread;
+        private Handler copyHandler;
+        private final XingzhiRenderer renderer = new XingzhiRenderer();
+        private Bitmap captureBitmap;
+
+        private volatile AuthState auth;
+        private volatile String cmd = "";
+        private volatile int rev = 0;
+        private volatile long nextPollAt = 0;
+        private volatile boolean polling = false;
+        private volatile long goodUntil = 0;
+        private volatile long lastOkAt = 0;
+        private volatile boolean active = false;
+        private volatile boolean collapsed = false;
+        private volatile boolean detached = false;
+        private volatile boolean paused = false;
+        private volatile boolean frameInFlight = false;
+
+        private volatile float cropX = 0f, cropY = 0f, cropW = 0f, cropH = 0f;
+        private volatile boolean hasCrop = false;
+
+        private final Set<String> wantIds = Collections.newSetFromMap(new ConcurrentHashMap<>());
+        private final Map<String, byte[]> tables = Collections.synchronizedMap(
+                new LinkedHashMap<String, byte[]>(16, 0.75f, false) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
+                        return size() > 9;
+                    }
+                });
+
+        private final Runnable pollTicker = new Runnable() {
+            @Override
+            public void run() {
+                if (detached) return;
+                if (goodUntil > 0 && System.currentTimeMillis() >= goodUntil) {
+                    clearOverlay();
+                }
+                if (!paused) {
+                    maybePoll();
+                    if (hasCrop && System.currentTimeMillis() < goodUntil) {
+                        ensureVideoAttached();
+                    }
+                }
+                sMain.postDelayed(this, 300);
+            }
+        };
+
+        private final Runnable frameTicker = new Runnable() {
+            @Override
+            public void run() {
+                if (detached || paused) return;
+                if (auth != null && hasCrop && System.currentTimeMillis() < goodUntil
+                        && trackedVideoView != null && overlayView != null && renderer.isInitialized()) {
+                    captureAndDraw();
+                }
+                sMain.postDelayed(this, 33);
+            }
+        };
+
+        Session(Activity act) {
+            this.actRef = new WeakReference<>(act);
+            glThread = new HandlerThread("XingzhiGL");
+            glThread.start();
+            glHandler = new Handler(glThread.getLooper());
+            copyThread = new HandlerThread("XingzhiCopy");
+            copyThread.start();
+            copyHandler = new Handler(copyThread.getLooper());
+        }
+
+        boolean isFor(Activity act) {
+            return act != null && act == actRef.get();
+        }
+
+        void pauseCapture() {
+            paused = true;
+            if (overlayView != null) overlayView.setAlpha(0f);
+        }
+
+        void resumeCapture() {
+            paused = false;
+        }
+
+        void attachPanel() {
+            Activity act = actRef.get();
+            if (act == null || detached) return;
+            ViewGroup content = act.findViewById(android.R.id.content);
+            if (content == null) return;
+            View existing = content.findViewWithTag(PANEL_TAG);
+            if (existing != null) content.removeView(existing);
+
+            panelRoot = buildFloatingPanel(act);
+            panelRoot.setTag(PANEL_TAG);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    dp(act, 240), ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.TOP | Gravity.END;
+            lp.topMargin = dp(act, 84);
+            lp.rightMargin = dp(act, 12);
+            content.addView(panelRoot, lp);
+
+            sMain.postDelayed(pollTicker, 300);
+            sMain.postDelayed(frameTicker, 100);
+        }
+
+        private LinearLayout buildFloatingPanel(final Activity act) {
+            LinearLayout card = new LinearLayout(act);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#F5FCFFFD"));
+            bg.setCornerRadius(dp(act, 12));
+            bg.setStroke(dp(act, 1), Color.parseColor("#C6DCD5"));
+            card.setBackground(bg);
+            card.setElevation(dp(act, 8));
+
+            LinearLayout header = new LinearLayout(act);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView badge = new TextView(act);
+            badge.setText("星织");
+            badge.setTextColor(Color.WHITE);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            badge.setTypeface(Typeface.DEFAULT_BOLD);
+            badge.setPadding(dp(act, 6), dp(act, 2), dp(act, 6), dp(act, 2));
+            GradientDrawable badgeBg = new GradientDrawable();
+            badgeBg.setColor(Color.parseColor("#117154"));
+            badgeBg.setCornerRadius(dp(act, 6));
+            badge.setBackground(badgeBg);
+            header.addView(badge);
+
+            titleTv = new TextView(act);
+            titleTv.setText("视频解锁");
+            titleTv.setTextColor(Color.parseColor("#16372F"));
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            tlp.leftMargin = dp(act, 6);
+            header.addView(titleTv, tlp);
+
+            toggleTv = new TextView(act);
+            toggleTv.setText("收起");
+            toggleTv.setTextColor(Color.parseColor("#256256"));
+            toggleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            toggleTv.setPadding(dp(act, 7), dp(act, 3), dp(act, 7), dp(act, 3));
+            GradientDrawable tbg = new GradientDrawable();
+            tbg.setColor(Color.parseColor("#ECF5F1"));
+            tbg.setCornerRadius(dp(act, 6));
+            toggleTv.setBackground(tbg);
+            toggleTv.setOnClickListener(v -> setCollapsed(!collapsed));
+            header.addView(toggleTv);
+
+            header.setOnTouchListener(new View.OnTouchListener() {
+                float downX, downY, origTx, origTy;
+                @Override
+                public boolean onTouch(View v, MotionEvent e) {
+                    switch (e.getActionMasked()) {
+                        case MotionEvent.ACTION_DOWN:
+                            downX = e.getRawX();
+                            downY = e.getRawY();
+                            origTx = card.getTranslationX();
+                            origTy = card.getTranslationY();
+                            return true;
+                        case MotionEvent.ACTION_MOVE:
+                            card.setTranslationX(origTx + (e.getRawX() - downX));
+                            card.setTranslationY(origTy + (e.getRawY() - downY));
+                            return true;
+                        default:
+                            return false;
+                    }
+                }
+            });
+            card.addView(header);
+
+            bodyLayout = new LinearLayout(act);
+            bodyLayout.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = dp(act, 8);
+
+            uidInput = new EditText(act);
+            uidInput.setHint("输入本人斗鱼数字 UID");
+            uidInput.setText(DouyuPlusConfig.getXingzhiUid(act));
+            uidInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+            uidInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(19)});
+            uidInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            uidInput.setTextColor(Color.parseColor("#18352F"));
+            uidInput.setHintTextColor(Color.parseColor("#8CA69E"));
+            uidInput.setSingleLine(true);
+            uidInput.setPadding(dp(act, 8), dp(act, 6), dp(act, 8), dp(act, 6));
+            GradientDrawable inputBg = new GradientDrawable();
+            inputBg.setColor(Color.WHITE);
+            inputBg.setCornerRadius(dp(act, 7));
+            inputBg.setStroke(dp(act, 1), Color.parseColor("#C3D5CF"));
+            uidInput.setBackground(inputBg);
+            bodyLayout.addView(uidInput);
+
+            startBtn = makeBtn(act, "生成本页指令", "#09654F", Color.WHITE);
+            startBtn.setOnClickListener(v -> onStartClick());
+            bodyLayout.addView(startBtn, btnLp(act));
+
+            copyBtn = makeBtn(act, "", "#E1F3EC", Color.parseColor("#12553E"));
+            copyBtn.setVisibility(View.GONE);
+            copyBtn.setOnClickListener(v -> copyCommand(act));
+            bodyLayout.addView(copyBtn, btnLp(act));
+
+            lockBtn = makeBtn(act, "关闭还原", "#EDF4F1", Color.parseColor("#216351"));
+            lockBtn.setVisibility(View.GONE);
+            lockBtn.setOnClickListener(v -> reset("本页已停止还原。"));
+            bodyLayout.addView(lockBtn, btnLp(act));
+
+            stateTv = new TextView(act);
+            stateTv.setText("仅对 11921577 直播间生效。");
+            stateTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            stateTv.setTextColor(Color.parseColor("#785725"));
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = dp(act, 6);
+            bodyLayout.addView(stateTv, slp);
+
+            card.addView(bodyLayout, blp);
+            return card;
+        }
+
+        private Button makeBtn(Context ctx, String text, String bgHex, int fgColor) {
+            Button b = new Button(ctx);
+            b.setText(text);
+            b.setAllCaps(false);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            b.setTextColor(fgColor);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            b.setMinHeight(0);
+            b.setMinimumHeight(0);
+            b.setPadding(dp(ctx, 8), dp(ctx, 7), dp(ctx, 8), dp(ctx, 7));
+            GradientDrawable d = new GradientDrawable();
+            d.setColor(Color.parseColor(bgHex));
+            d.setCornerRadius(dp(ctx, 7));
+            b.setBackground(d);
+            return b;
+        }
+
+        private LinearLayout.LayoutParams btnLp(Context ctx) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(ctx, 6);
+            return lp;
+        }
+
+        private void setCollapsed(boolean value) {
+            collapsed = value;
+            Activity act = actRef.get();
+            if (bodyLayout != null) {
+                bodyLayout.setVisibility(value ? View.GONE : View.VISIBLE);
+            }
+            if (toggleTv != null) {
+                toggleTv.setText(value ? "展开" : "收起");
+            }
+            if (panelRoot != null && act != null) {
+                ViewGroup.LayoutParams lp = panelRoot.getLayoutParams();
+                if (lp != null) {
+                    lp.width = value ? ViewGroup.LayoutParams.WRAP_CONTENT : dp(act, 240);
+                    panelRoot.setLayoutParams(lp);
+                }
+            }
+        }
+
+        private void say(final String msg, final boolean ok) {
+            sMain.post(() -> {
+                if (detached || stateTv == null) return;
+                if (!msg.equals(stateTv.getText().toString())) {
+                    stateTv.setText(msg);
+                }
+                stateTv.setTextColor(Color.parseColor(ok ? "#097755" : "#785725"));
+            });
+        }
+
+        private void setTitle(final String t) {
+            sMain.post(() -> {
+                if (!detached && titleTv != null) titleTv.setText(t);
+            });
+        }
+
+        private void copyCommand(Activity act) {
+            if (TextUtils.isEmpty(cmd)) return;
+            try {
+                ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("xingzhi_cmd", cmd));
+                    say("已复制，请粘贴到弹幕框并发送。", false);
+                    Toast.makeText(act, "已复制：" + cmd, Toast.LENGTH_SHORT).show();
+                }
+            } catch (Throwable t) {
+                say("请手动输入 " + cmd, false);
+            }
+        }
+
+        private void onStartClick() {
+            Activity act = actRef.get();
+            if (act == null || uidInput == null) return;
+            final String uid = uidInput.getText().toString().trim();
+            if (!uid.matches("^[1-9]\\d{0,18}$")) {
+                say("请填写自己的数字 UID。", false);
+                return;
+            }
+            DouyuPlusConfig.setXingzhiUid(act, uid);
+            final int n = ++rev;
+            startBtn.setEnabled(false);
+            say("正在确认主播推流…", false);
+
+            sNetPool.execute(() -> {
+                JSONObject res = requestGateway("status", "{\"rid\":\"" + TARGET_RID + "\"}");
+                if (n != rev || detached) return;
+                String state = res.optString("state", "network");
+                if (!"online".equals(state)) {
+                    final String msg = "offline".equals(state)
+                            ? "主播暂未开启星织，请稍后再试。"
+                            : diagnose(res.optString("code", "DATA"));
+                    sMain.post(() -> reset(msg));
+                    return;
+                }
+                try {
+                    String sid = res.getString("sid");
+                    long start = res.getLong("now");
+                    byte[] rand = new byte[32];
+                    new SecureRandom().nextBytes(rand);
+                    String secret = hex(rand);
+                    String uidHash = sha256(sid + "." + uid);
+                    String code = sha256(sid + "." + uidHash + "." + secret + "." + start)
+                            .substring(0, 12).toUpperCase(Locale.ROOT);
+                    if (n != rev || detached) return;
+                    auth = new AuthState(sid, uidHash, secret, start);
+                    cmd = "星织" + code;
+                    nextPollAt = 0;
+                    sMain.post(() -> {
+                        if (n != rev || detached) return;
+                        startBtn.setVisibility(View.GONE);
+                        uidInput.setEnabled(false);
+                        copyBtn.setText("复制 " + cmd);
+                        copyBtn.setVisibility(View.VISIBLE);
+                        lockBtn.setVisibility(View.VISIBLE);
+                        Activity a = actRef.get();
+                        if (a != null) copyCommand(a);
+                        say("请在两分钟内在本房间发送该弹幕（已自动复制）。", false);
+                    });
+                } catch (Throwable t) {
+                    sMain.post(() -> reset("生成指令失败，请重试。"));
+                }
+            });
+        }
+
+        private void maybePoll() {
+            if (polling || auth == null || detached) return;
+            List<String> missingIds = new ArrayList<>();
+            for (String id : wantIds) {
+                if (!tables.containsKey(id)) {
+                    missingIds.add(id);
+                    if (missingIds.size() >= 2) break;
+                }
+            }
+            if (System.currentTimeMillis() < nextPollAt && missingIds.isEmpty()) return;
+
+            final AuthState curAuth = auth;
+            final int n = rev;
+            polling = true;
+
+            sNetPool.execute(() -> {
+                try {
+                    JSONObject req = new JSONObject();
+                    req.put("rid", TARGET_RID);
+                    req.put("sid", curAuth.sid);
+                    req.put("uidHash", curAuth.uidHash);
+                    req.put("secret", curAuth.secret);
+                    req.put("start", curAuth.start);
+                    JSONArray idsArr = new JSONArray();
+                    for (String id : missingIds) idsArr.put(id);
+                    req.put("ids", idsArr);
+
+                    JSONObject answer = requestGateway("watch", req.toString());
+                    if (n != rev || auth == null || detached) return;
+
+                    nextPollAt = System.currentTimeMillis() + 1300;
+                    String state = answer.optString("state", "network");
+                    if ("pending".equals(state)) {
+                        if (goodUntil > 0) {
+                            sMain.post(() -> reset("该账号的指令已更新，请重新验证。"));
+                        }
+                        return;
+                    }
+                    if ("network".equals(state)) {
+                        if (System.currentTimeMillis() >= goodUntil) {
+                            final String msg = diagnose(answer.optString("code", "NET"));
+                            sMain.post(() -> {
+                                clearOverlay();
+                                setCollapsed(false);
+                                active = false;
+                                setTitle("正在重试");
+                                say(msg, false);
+                            });
+                        }
+                        return;
+                    }
+                    if (!"ok".equals(state)) {
+                        final String msg = "expired".equals(state)
+                                ? "指令已过期，请重新生成。"
+                                : "本次直播授权已结束。";
+                        sMain.post(() -> reset(msg));
+                        return;
+                    }
+
+                    long expiresIn = Math.min(answer.optLong("expiresIn", 5000), 10000L);
+                    goodUntil = System.currentTimeMillis() + expiresIn;
+                    nextPollAt = System.currentTimeMillis() + 4000;
+
+                    JSONArray rect = answer.getJSONArray("rect");
+                    cropX = (float) rect.getDouble(0);
+                    cropY = (float) rect.getDouble(1);
+                    cropW = (float) rect.getDouble(2);
+                    cropH = (float) rect.getDouble(3);
+                    hasCrop = true;
+
+                    JSONArray frames = answer.getJSONArray("frames");
+                    for (int i = 0; i < frames.length(); i++) {
+                        JSONObject f = frames.getJSONObject(i);
+                        String fid = f.getString("id");
+                        byte[] bytes = Base64.decode(f.getString("data"), Base64.DEFAULT);
+                        int expected = Integer.parseInt(fid.substring(0, 2), 16) > 127 ? 14080 : 3520;
+                        if (bytes.length == expected) {
+                            tables.put(fid, bytes);
+                        }
+                    }
+
+                    sMain.post(() -> {
+                        if (n != rev || detached) return;
+                        if (copyBtn != null) copyBtn.setVisibility(View.GONE);
+                        ensureVideoAttached();
+                    });
+                } catch (Throwable t) {
+                    Log.w(TAG, "poll error", t);
+                } finally {
+                    if (n == rev) polling = false;
+                }
+            });
+        }
+
+        private void ensureVideoAttached() {
+            Activity act = actRef.get();
+            if (act == null || detached || !hasCrop) return;
+            View v = findBestVideoView(act.getWindow().getDecorView());
+            if (v == null) {
+                say("已验证，等待播放器画面…", false);
+                return;
+            }
+            if (v != trackedVideoView) {
+                detachVideoListener();
+                trackedVideoView = v;
+                videoLayoutListener = (view, l, t, r, b, ol, ot, or, ob) -> positionOverlay();
+                trackedVideoView.addOnLayoutChangeListener(videoLayoutListener);
+                attachOverlayView(act, trackedVideoView);
+            }
+            positionOverlay();
+        }
+
+        private void attachOverlayView(Activity act, View videoView) {
+            removeOverlayView();
+            overlayView = new TextureView(act);
+            overlayView.setTag(OVERLAY_TAG);
+            overlayView.setClickable(false);
+            overlayView.setFocusable(false);
+            overlayView.setAlpha(0f);
+            overlayView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                @Override
+                public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+                    glHandler.post(() -> renderer.init(surface));
+                }
+
+                @Override
+                public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
+
+                @Override
+                public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+                    glHandler.post(renderer::release);
+                    return true;
+                }
+
+                @Override
+                public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
+            });
+
+            ViewGroup container = (videoView.getParent() instanceof FrameLayout)
+                    ? (FrameLayout) videoView.getParent()
+                    : (ViewGroup) act.findViewById(android.R.id.content);
+            if (container != null) {
+                container.addView(overlayView, new FrameLayout.LayoutParams(1, 1));
+            }
+        }
+
+        private void positionOverlay() {
+            if (trackedVideoView == null || overlayView == null || !hasCrop) return;
+            ViewGroup parent = (ViewGroup) overlayView.getParent();
+            if (parent == null) return;
+
+            int vw = trackedVideoView.getWidth();
+            int vh = trackedVideoView.getHeight();
+            if (vw <= 0 || vh <= 0) return;
+
+            int[] vLoc = new int[2];
+            int[] pLoc = new int[2];
+            trackedVideoView.getLocationInWindow(vLoc);
+            parent.getLocationInWindow(pLoc);
+
+            int left = (vLoc[0] - pLoc[0]) + Math.round(cropX * vw);
+            int top = (vLoc[1] - pLoc[1]) + Math.round(cropY * vh);
+            int w = Math.max(1, Math.round(cropW * vw));
+            int h = Math.max(1, Math.round(cropH * vh));
+
+            ViewGroup.LayoutParams rawLp = overlayView.getLayoutParams();
+            if (rawLp instanceof ViewGroup.MarginLayoutParams) {
+                ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) rawLp;
+                if (lp.leftMargin != left || lp.topMargin != top || lp.width != w || lp.height != h) {
+                    lp.leftMargin = left;
+                    lp.topMargin = top;
+                    lp.width = w;
+                    lp.height = h;
+                    overlayView.setLayoutParams(lp);
+                }
+            }
+        }
+
+        private void captureAndDraw() {
+            if (frameInFlight || trackedVideoView == null || detached) return;
+            int vw = trackedVideoView.getWidth();
+            int vh = trackedVideoView.getHeight();
+            if (vw < 240 || vh < 135) return;
+
+            int targetW = vw;
+            int targetH = vh;
+            if (targetW > 1280) {
+                float scale = 1280f / targetW;
+                targetW = 1280;
+                targetH = Math.max(1, Math.round(vh * scale));
+            }
+            if (captureBitmap == null || captureBitmap.isRecycled()
+                    || captureBitmap.getWidth() != targetW || captureBitmap.getHeight() != targetH) {
+                if (captureBitmap != null && !captureBitmap.isRecycled()) captureBitmap.recycle();
+                captureBitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
+            }
+
+            final Bitmap bmp = captureBitmap;
+            frameInFlight = true;
+
+            if (trackedVideoView instanceof SurfaceView) {
+                SurfaceView sv = (SurfaceView) trackedVideoView;
+                Surface surface = sv.getHolder() != null ? sv.getHolder().getSurface() : null;
+                if (surface == null || !surface.isValid()) {
+                    frameInFlight = false;
+                    return;
+                }
+                try {
+                    PixelCopy.request(sv, bmp, copyResult -> {
+                        if (copyResult == PixelCopy.SUCCESS && !detached && !paused) {
+                            glHandler.post(() -> renderCaptured(bmp));
+                        } else {
+                            frameInFlight = false;
+                        }
+                    }, copyHandler);
+                } catch (Throwable t) {
+                    frameInFlight = false;
+                }
+            } else if (trackedVideoView instanceof TextureView) {
+                try {
+                    TextureView tv = (TextureView) trackedVideoView;
+                    if (!tv.isAvailable()) {
+                        frameInFlight = false;
+                        return;
+                    }
+                    tv.getBitmap(bmp);
+                    glHandler.post(() -> renderCaptured(bmp));
+                } catch (Throwable t) {
+                    frameInFlight = false;
+                }
+            } else {
+                frameInFlight = false;
+            }
+        }
+
+        private void renderCaptured(Bitmap bmp) {
+            try {
+                if (detached || paused || !hasCrop || System.currentTimeMillis() >= goodUntil) return;
+                wantIds.clear();
+                XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds);
+                if (info.issue == null) {
+                    lastOkAt = System.currentTimeMillis();
+                    sMain.post(() -> {
+                        if (detached || overlayView == null) return;
+                        if (overlayView.getAlpha() < 1f) {
+                            overlayView.setAlpha(1f);
+                            positionOverlay();
+                        }
+                        if (!active) {
+                            setCollapsed(true);
+                            active = true;
+                        }
+                        setTitle("已还原");
+                        say("只还原视频区域 · " + info.width + " × " + info.height, true);
+                    });
+                } else if ("missing".equals(info.issue) && System.currentTimeMillis() - lastOkAt < 1200) {
+                    setTitle("同步中");
+                    sMain.post(this::maybePoll);
+                } else {
+                    sMain.post(() -> {
+                        if (detached) return;
+                        if (overlayView != null) overlayView.setAlpha(0f);
+                        setTitle("已验证");
+                        say("marker".equals(info.issue)
+                                ? "未读到同步条，请选原画清晰度。"
+                                : "正在同步视频…", false);
+                        if ("missing".equals(info.issue)) maybePoll();
+                    });
+                }
+            } finally {
+                frameInFlight = false;
+            }
+        }
+
+        private View findBestVideoView(View root) {
+            View best = null;
+            int bestArea = 0;
+            List<View> queue = new ArrayList<>();
+            queue.add(root);
+            for (int i = 0; i < queue.size(); i++) {
+                View v = queue.get(i);
+                if (v == null || v.getVisibility() != View.VISIBLE) continue;
+                if (OVERLAY_TAG.equals(v.getTag())) continue;
+                if (v instanceof SurfaceView || v instanceof TextureView) {
+                    int w = v.getWidth();
+                    int h = v.getHeight();
+                    if (w > 240 && h > 135 && w * h > bestArea) {
+                        bestArea = w * h;
+                        best = v;
+                    }
+                }
+                if (v instanceof ViewGroup) {
+                    ViewGroup vg = (ViewGroup) v;
+                    for (int c = 0; c < vg.getChildCount(); c++) {
+                        queue.add(vg.getChildAt(c));
+                    }
+                }
+            }
+            return best;
+        }
+
+        private void clearOverlay() {
+            if (overlayView != null) overlayView.setAlpha(0f);
+            tables.clear();
+            wantIds.clear();
+            goodUntil = 0;
+            hasCrop = false;
+            lastOkAt = 0;
+        }
+
+        private void detachVideoListener() {
+            if (trackedVideoView != null && videoLayoutListener != null) {
+                trackedVideoView.removeOnLayoutChangeListener(videoLayoutListener);
+            }
+            trackedVideoView = null;
+            videoLayoutListener = null;
+        }
+
+        private void removeOverlayView() {
+            if (overlayView != null) {
+                ViewGroup p = (ViewGroup) overlayView.getParent();
+                if (p != null) p.removeView(overlayView);
+                overlayView = null;
+            }
+        }
+
+        private void reset(String reason) {
+            rev++;
+            auth = null;
+            cmd = "";
+            nextPollAt = 0;
+            active = false;
+            polling = false;
+            clearOverlay();
+            if (copyBtn != null) copyBtn.setVisibility(View.GONE);
+            if (lockBtn != null) lockBtn.setVisibility(View.GONE);
+            if (startBtn != null) {
+                startBtn.setVisibility(View.VISIBLE);
+                startBtn.setEnabled(true);
+            }
+            if (uidInput != null) uidInput.setEnabled(true);
+            setTitle("视频解锁");
+            setCollapsed(false);
+            say(reason, false);
+        }
+
+        void detach() {
+            detached = true;
+            sMain.removeCallbacks(pollTicker);
+            sMain.removeCallbacks(frameTicker);
+            detachVideoListener();
+            removeOverlayView();
+            if (panelRoot != null) {
+                ViewGroup p = (ViewGroup) panelRoot.getParent();
+                if (p != null) p.removeView(panelRoot);
+                panelRoot = null;
+            }
+            glHandler.post(() -> {
+                renderer.release();
+                if (captureBitmap != null && !captureBitmap.isRecycled()) {
+                    captureBitmap.recycle();
+                    captureBitmap = null;
+                }
+                glThread.quitSafely();
+            });
+            copyThread.quitSafely();
+        }
+    }
+
+    private static JSONObject requestGateway(String type, String body) {
+        JSONObject primary = postJson(type, ENDPOINTS[0] + type, body, 3500);
+        String ps = primary.optString("state", "network");
+        if (!"network".equals(ps) && !"offline".equals(ps) && !"ended".equals(ps)) {
+            return primary;
+        }
+        JSONObject backup = postJson(type, ENDPOINTS[1] + type, body, 4500);
+        if (!"network".equals(backup.optString("state", "network"))) {
+            return backup;
+        }
+        if ("network".equals(ps)) {
+            return failed(primary.optString("code", "NET") + "/" + backup.optString("code", "NET"));
+        }
+        return primary;
+    }
+
+    private static JSONObject postJson(String type, String urlStr, String data, int timeoutMs) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setDoOutput(true);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Content-Type", "application/json");
+            byte[] out = data.getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(out);
+            }
+            int status = conn.getResponseCode();
+            if (status != 200) return failed("HTTP" + status);
+            InputStream is = conn.getInputStream();
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+            }
+            return decodeResponse(type, sb.toString());
+        } catch (java.net.SocketTimeoutException e) {
+            return failed("TIME");
+        } catch (Throwable t) {
+            return failed("NET");
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static JSONObject decodeResponse(String type, String raw) {
+        try {
+            JSONObject obj = new JSONObject(raw);
+            String state = obj.optString("state", "");
+            if ("offline".equals(state)) return obj;
+            if ("status".equals(type)) {
+                if ("online".equals(state)
+                        && obj.optString("sid", "").matches("^[0-9a-f]{16}$")
+                        && obj.has("now")) {
+                    return obj;
+                }
+            } else {
+                if ("ended".equals(state) || "expired".equals(state) || "pending".equals(state)) {
+                    return obj;
+                }
+                if ("ok".equals(state) && obj.optDouble("expiresIn", 0) > 0) {
+                    JSONArray rect = obj.optJSONArray("rect");
+                    JSONArray frames = obj.optJSONArray("frames");
+                    if (rect != null && rect.length() == 4 && frames != null && frames.length() <= 4) {
+                        return obj;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return failed("DATA");
+    }
+
+    private static JSONObject failed(String code) {
+        JSONObject obj = new JSONObject();
+        try {
+            obj.put("state", "network");
+            obj.put("code", code);
+        } catch (Throwable ignored) {}
+        return obj;
+    }
+
+    private static String diagnose(String code) {
+        if (code == null) code = "DATA";
+        if (code.contains("HTTP403")) return "验证请求被拒绝，请检查网络（" + code + "）。";
+        if (code.contains("TIME")) return "验证连接超时，请稍后重试（" + code + "）。";
+        if (code.contains("DATA")) return "验证响应异常，请重进直播间重试（" + code + "）。";
+        return "验证连接失败，请检查网络（" + code + "）。";
+    }
+
+    private static String sha256(String s) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        return hex(md.digest(s.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format(Locale.ROOT, "%02x", b & 0xFF));
+        }
+        return sb.toString();
+    }
+
+    private static int dp(Context ctx, int v) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, v, ctx.getResources().getDisplayMetrics()));
+    }
+}

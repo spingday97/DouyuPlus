@@ -15,6 +15,7 @@ import io.github.ysl_ovo.douyuplus.hooks.HomeTabHook;
 import io.github.ysl_ovo.douyuplus.hooks.PadModeHook;
 import io.github.ysl_ovo.douyuplus.hooks.PerformanceHook;
 import io.github.ysl_ovo.douyuplus.hooks.SettingsHook;
+import io.github.ysl_ovo.douyuplus.hooks.XingzhiHook;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedHelpers;
@@ -112,6 +113,11 @@ public class HookEntry implements IXposedHookLoadPackage {
 
         // 10. 自动切换最高画质 (支持 WiFi 下生效或始终生效)
         AutoQualityHook.hook(lpparam);
+
+        // 10b. 星织 · 11921577 直播间原生画面还原
+        if (DouyuPlusConfig.isXingzhiEnabled()) {
+            XingzhiHook.hook(lpparam);
+        }
 
         // 11. 调试模式：后台日志环形收集与测试运行器（仅在开启调试模式时激活）
         if (DouyuPlusConfig.isDebugModeEnabled()) {

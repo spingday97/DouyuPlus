@@ -509,6 +509,16 @@ public class SettingsHook {
         );
 
 
+        // 11c. 星织 · 11921577 直播间画面还原
+        addSwitchRow(
+                activity,
+                root,
+                "星织 · 11921577 画面还原",
+                "仅在斗鱼 11921577 房间生效，通过 OpenGL ES 3.0 实时还原指定加密区域（需选原画清晰度，默认开启）",
+                DouyuPlusConfig.KEY_XINGZHI,
+                true
+        );
+
         // 12. 自定义启动落地页面 (四选一)
         addDefaultStartPageRow(activity, root);
 
