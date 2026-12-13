@@ -1,0 +1,20 @@
+name: Batch Patch DouyuPlus
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply XingzhiHook and XingzhiRenderer fixes
+        run: |
+          python3 -c "import zlib,base64;exec(zlib.decompress(base64.b64decode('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')).decode('utf-8'))"
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/XingzhiHook.java DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/XingzhiRenderer.java
+          git commit -m "fix(xingzhi): eliminate double-buffer race, add pendingSlot handoff, short-circuit portrait POST_PASS diagonals"
+          git push
