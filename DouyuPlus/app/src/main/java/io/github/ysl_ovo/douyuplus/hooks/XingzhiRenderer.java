@@ -254,6 +254,26 @@ public class XingzhiRenderer {
             + "  ivec2 dim=textureSize(frame,0);\n"
             + "  ivec2 p=clamp(ivec2(gl_FragCoord.xy-origin),ivec2(0),dim-1);\n"
             + "  vec3 e=texelFetch(frame,p,0).rgb;\n"
+            + "  float ye0=dot(e,vec3(0.2126,0.7152,0.0722));\n"
+            + "  float sat0=peak3(e)-min(min(e.r,e.g),e.b);\n"
+            + "  if(ye0>0.012&&ye0<0.65&&sat0<0.16){\n"
+            + "    vec3 u2=texelFetch(frame,clamp(p+ivec2(0,-2),ivec2(0),dim-1),0).rgb;\n"
+            + "    vec3 d2=texelFetch(frame,clamp(p+ivec2(0,2),ivec2(0),dim-1),0).rgb;\n"
+            + "    vec3 l2=texelFetch(frame,clamp(p+ivec2(-2,0),ivec2(0),dim-1),0).rgb;\n"
+            + "    vec3 r2=texelFetch(frame,clamp(p+ivec2(2,0),ivec2(0),dim-1),0).rgb;\n"
+            + "    float vMax=max(dot(u2,vec3(0.2126,0.7152,0.0722)),dot(d2,vec3(0.2126,0.7152,0.0722)));\n"
+            + "    float hMax=max(dot(l2,vec3(0.2126,0.7152,0.0722)),dot(r2,vec3(0.2126,0.7152,0.0722)));\n"
+            + "    if(vMax<0.055&&ye0>vMax+0.012){e=(u2+d2)*0.5;}\n"
+            + "    else if(hMax<0.055&&ye0>hMax+0.012){e=(l2+r2)*0.5;}\n"
+            + "    else{\n"
+            + "      vec3 tl=texelFetch(frame,clamp(p+ivec2(-2,-2),ivec2(0),dim-1),0).rgb;\n"
+            + "      vec3 tr=texelFetch(frame,clamp(p+ivec2(2,-2),ivec2(0),dim-1),0).rgb;\n"
+            + "      vec3 bl=texelFetch(frame,clamp(p+ivec2(-2,2),ivec2(0),dim-1),0).rgb;\n"
+            + "      vec3 br=texelFetch(frame,clamp(p+ivec2(2,2),ivec2(0),dim-1),0).rgb;\n"
+            + "      float dMax=max(max(dot(tl,vec3(0.2126,0.7152,0.0722)),dot(tr,vec3(0.2126,0.7152,0.0722))),max(dot(bl,vec3(0.2126,0.7152,0.0722)),dot(br,vec3(0.2126,0.7152,0.0722))));\n"
+            + "      if(dMax<0.055&&ye0>dMax+0.012){e=(tl+tr+bl+br)*0.25;}\n"
+            + "    }\n"
+            + "  }\n"
             + "  if(enhance<=0.001){pixel=vec4(e,1.);return;}\n"
             + "  vec3 b=texelFetch(frame,clamp(p+ivec2(0,-1),ivec2(0),dim-1),0).rgb;\n"
             + "  vec3 d=texelFetch(frame,clamp(p+ivec2(-1,0),ivec2(0),dim-1),0).rgb;\n"
@@ -766,7 +786,7 @@ public class XingzhiRenderer {
             int surfW = Math.max(1, dims[0]);
             int surfH = Math.max(1, dims[1]);
 
-            boolean usePost = enhance && postProg != null && restoreTex != 0;
+            boolean usePost = postProg != null && restoreTex != 0;
             if (usePost) {
                 ensureRestoreTex(surfW, surfH);
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
@@ -796,7 +816,7 @@ public class XingzhiRenderer {
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
 
             if (usePost) {
-                runPostPass(surfW, surfH, detailMode);
+                runPostPass(surfW, surfH, enhance ? detailMode : -1);
             }
 
             EGL14.eglSwapBuffers(eglDisplay, eglSurface);
@@ -820,7 +840,7 @@ public class XingzhiRenderer {
     }
 
     private void runPostPass(int vw, int vh, int detailMode) {
-        float enhVal = (detailMode == 0) ? 0.70f : (detailMode == 1 ? 0.65f : 0.45f);
+        float enhVal = (detailMode < 0) ? 0f : ((detailMode == 0) ? 0.70f : (detailMode == 1 ? 0.65f : 0.45f));
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
         GLES30.glViewport(0, 0, vw, vh);
         GLES30.glUseProgram(postProg.program);
