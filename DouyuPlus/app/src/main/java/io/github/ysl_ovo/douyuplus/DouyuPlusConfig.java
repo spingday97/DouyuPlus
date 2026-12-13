@@ -15,17 +15,11 @@ public class DouyuPlusConfig {
     public static final String KEY_PAD_MODE = "enable_pad_mode";
     public static final String KEY_HOME_FOLLOW_TAB = "enable_home_follow_tab";
     public static final String KEY_DANMU_CLEAN = "enable_danmu_clean";
-    public static final String KEY_DANMU_SUFFIX = "enable_danmu_suffix";
     public static final String KEY_DANMU_MERGE = "enable_danmu_merge";
     public static final String KEY_ADD_ONE_NO_CD = "enable_add_one_no_cd";
     public static final String KEY_PERFORMANCE = "enable_performance";
     public static final String KEY_AI_STRENGTHEN = "enable_ai_strengthen";
     public static final String KEY_DEBUG_MODE = "enable_debug_mode";
-    public static final String KEY_XINGZHI = "enable_xingzhi";
-    public static final String KEY_XINGZHI_UID = "xingzhi_uid";
-    public static final String KEY_XINGZHI_SCRIPT_RAW = "xingzhi_script_raw";
-    public static final String KEY_XINGZHI_CAPTURE_2K = "xingzhi_capture_2k";
-    public static final String KEY_XINGZHI_ENHANCE = "xingzhi_enhance";
     public static final String KEY_AI_STRENGTHEN_SGSR_LEVEL = "ai_strengthen_sgsr_level";
     public static final String KEY_AI_STRENGTHEN_CAS_LEVEL = "ai_strengthen_cas_level";
     public static final int DEFAULT_SGSR_LEVEL = 60;
@@ -117,9 +111,6 @@ public class DouyuPlusConfig {
         return isEnabled(KEY_DANMU_CLEAN, true);
     }
 
-    public static boolean isDanmuSuffixEnabled() {
-        return isEnabled(KEY_DANMU_SUFFIX, true);
-    }
 
     public static boolean isDanmuMergeEnabled() {
         return isEnabled(KEY_DANMU_MERGE, true);
@@ -141,41 +132,6 @@ public class DouyuPlusConfig {
         return isEnabled(KEY_DEBUG_MODE, false);
     }
 
-    public static boolean isXingzhiEnabled() {
-        return isEnabled(KEY_XINGZHI, true);
-    }
-
-    public static boolean isXingzhiCapture2kEnabled() {
-        return isEnabled(KEY_XINGZHI_CAPTURE_2K, true);
-    }
-
-    public static boolean isXingzhiEnhanceEnabled() {
-        return isEnabled(KEY_XINGZHI_ENHANCE, true);
-    }
-
-    public static String getXingzhiUid(Context context) {
-        SharedPreferences prefs = getPrefs(context);
-        return prefs != null ? prefs.getString(KEY_XINGZHI_UID, "") : "";
-    }
-
-    public static void setXingzhiUid(Context context, String uid) {
-        SharedPreferences prefs = getPrefs(context);
-        if (prefs != null) {
-            prefs.edit().putString(KEY_XINGZHI_UID, uid == null ? "" : uid).apply();
-        }
-    }
-
-    public static String getXingzhiScriptRaw(Context context) {
-        SharedPreferences prefs = getPrefs(context);
-        return prefs != null ? prefs.getString(KEY_XINGZHI_SCRIPT_RAW, "") : "";
-    }
-
-    public static void setXingzhiScriptRaw(Context context, String raw) {
-        SharedPreferences prefs = getPrefs(context);
-        if (prefs != null) {
-            prefs.edit().putString(KEY_XINGZHI_SCRIPT_RAW, raw == null ? "" : raw).apply();
-        }
-    }
 
 
     public static int getSgsrLevel(Context context) {

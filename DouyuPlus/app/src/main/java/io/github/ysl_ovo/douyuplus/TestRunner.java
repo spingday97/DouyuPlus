@@ -357,7 +357,6 @@ public class TestRunner {
                     .append("%, CAS=").append(DouyuPlusConfig.getCasLevel(context)).append("%)")
                     .append(", danmuClean=").append(DouyuPlusConfig.isDanmuCleanEnabled())
                     .append(", danmuMerge=").append(DouyuPlusConfig.isDanmuMergeEnabled())
-                    .append(", danmuSuffix=").append(DouyuPlusConfig.isDanmuSuffixEnabled())
                     .append(", addOneNoCd=").append(DouyuPlusConfig.isAddOneNoCdEnabled())
                     .append(", performance=").append(DouyuPlusConfig.isPerformanceEnabled())
                     .append(", debugMode=").append(DouyuPlusConfig.isDebugModeEnabled())

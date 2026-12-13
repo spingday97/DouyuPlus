@@ -445,16 +445,6 @@ public class SettingsHook {
                 true
         );
 
-        // 6. 弹幕零宽字符防重复
-        addSwitchRow(
-                activity,
-                root,
-                "弹幕防重复隐形后缀",
-                "发送弹幕时自动追加不可见零宽字符，避免相同弹幕被系统吞掉",
-                DouyuPlusConfig.KEY_DANMU_SUFFIX,
-                true
-        );
-
         // 7. 弹幕 +1 无冷却
         addSwitchRow(
                 activity,
@@ -508,25 +498,6 @@ public class SettingsHook {
                 true
         );
 
-
-        // 11c. 星织 · 11921577 直播间画面还原
-        addSwitchRow(
-                activity,
-                root,
-                "星织 · 11921577 画面还原",
-                "仅在斗鱼 11921577 房间生效，通过 OpenGL ES 3.0 实时还原指定加密区域（需选原画清晰度，默认开启）",
-                DouyuPlusConfig.KEY_XINGZHI,
-                true
-        );
-        addSwitchRow(
-                activity,
-                root,
-                "星织 · 2K 原画抓取",
-                "默认 1080p 抓取；仅在主播推流为真 2K（2560×1440）原画时开启，1080p 流开启反而会放大接缝并增加功耗",
-                DouyuPlusConfig.KEY_XINGZHI_CAPTURE_2K,
-                true
-        );
-        addXingzhiScriptRow(activity, root);
 
         // 12. 自定义启动落地页面 (四选一)
         addDefaultStartPageRow(activity, root);
@@ -896,145 +867,6 @@ public class SettingsHook {
         });
 
         parent.addView(copyRow);
-    }
-
-    private static final int REQ_IMPORT_XINGZHI_TXT = 0x585A;
-    private static volatile boolean sImportResultHooked = false;
-    private static java.lang.ref.WeakReference<TextView> sXingzhiStatusTvRef;
-
-    private static void ensureImportResultHooked() {
-        if (sImportResultHooked) return;
-        sImportResultHooked = true;
-        try {
-            XposedHelpers.findAndHookMethod(
-                    Activity.class,
-                    "onActivityResult",
-                    int.class,
-                    int.class,
-                    android.content.Intent.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            int reqCode = (Integer) param.args[0];
-                            if (reqCode != REQ_IMPORT_XINGZHI_TXT) return;
-                            int resCode = (Integer) param.args[1];
-                            android.content.Intent data = (android.content.Intent) param.args[2];
-                            Activity act = (Activity) param.thisObject;
-                            if (resCode != Activity.RESULT_OK || data == null || data.getData() == null) {
-                                return;
-                            }
-                            try {
-                                android.net.Uri uri = data.getData();
-                                java.io.InputStream is = act.getContentResolver().openInputStream(uri);
-                                if (is == null) {
-                                    Toast.makeText(act, "无法读取所选文件", Toast.LENGTH_SHORT).show();
-                                    param.setResult(null);
-                                    return;
-                                }
-                                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-                                byte[] buf = new byte[8192];
-                                int n;
-                                int total = 0;
-                                while ((n = is.read(buf)) > 0 && total < 512 * 1024) {
-                                    bos.write(buf, 0, n);
-                                    total += n;
-                                }
-                                is.close();
-                                String content = new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
-                                XingzhiScriptRuntime.Snapshot snap = XingzhiScriptRuntime.importScript(act, content);
-                                if (snap != null) {
-                                    TextView tv = sXingzhiStatusTvRef != null ? sXingzhiStatusTvRef.get() : null;
-                                    if (tv != null) tv.setText("当前脚本：" + snap.summary());
-                                    Toast.makeText(act, "已导入星织 " + snap.summary() + "，重进直播间即可生效", Toast.LENGTH_LONG).show();
-                                } else {
-                                    Toast.makeText(act, "脚本格式无效，请选择星织 .txt 文件", Toast.LENGTH_LONG).show();
-                                }
-                            } catch (Throwable t) {
-                                Toast.makeText(act, "导入失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
-                            }
-                            param.setResult(null);
-                        }
-                    }
-            );
-        } catch (Throwable ignored) {}
-    }
-
-    private static int dp(Context ctx, int v) {
-        return Math.round(v * ctx.getResources().getDisplayMetrics().density);
-    }
-
-    private static void addXingzhiScriptRow(final Activity activity, LinearLayout root) {
-        ensureImportResultHooked();
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 10));
-
-        final TextView statusTv = new TextView(activity);
-        statusTv.setText("当前脚本：" + XingzhiScriptRuntime.get(activity).summary());
-        statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        statusTv.setTextColor(Color.parseColor("#2B5B4E"));
-        sXingzhiStatusTvRef = new java.lang.ref.WeakReference<TextView>(statusTv);
-        box.addView(statusTv);
-
-        LinearLayout btnRow = new LinearLayout(activity);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.topMargin = dp(activity, 6);
-
-        TextView importBtn = new TextView(activity);
-        importBtn.setText("导入星织 .txt 热更新");
-        importBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        importBtn.setTextColor(Color.WHITE);
-        importBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        importBtn.setGravity(Gravity.CENTER);
-        importBtn.setPadding(dp(activity, 10), dp(activity, 7), dp(activity, 10), dp(activity, 7));
-        android.graphics.drawable.GradientDrawable ibg = new android.graphics.drawable.GradientDrawable();
-        ibg.setColor(Color.parseColor("#09654F"));
-        ibg.setCornerRadius(dp(activity, 7));
-        importBtn.setBackground(ibg);
-        importBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                try {
-                    android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
-                    intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
-                    intent.setType("*/*");
-                    intent.putExtra(android.content.Intent.EXTRA_MIME_TYPES, new String[]{"text/plain", "text/javascript", "application/javascript", "*/*"});
-                    activity.startActivityForResult(intent, REQ_IMPORT_XINGZHI_TXT);
-                } catch (Throwable t) {
-                    Toast.makeText(activity, "无法打开文件选择器：" + t.getMessage(), Toast.LENGTH_SHORT).show();
-                }
-            }
-        });
-        LinearLayout.LayoutParams blp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f);
-        btnRow.addView(importBtn, blp1);
-
-        TextView resetBtn = new TextView(activity);
-        resetBtn.setText("恢复内置");
-        resetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        resetBtn.setTextColor(Color.parseColor("#216351"));
-        resetBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        resetBtn.setGravity(Gravity.CENTER);
-        resetBtn.setPadding(dp(activity, 10), dp(activity, 7), dp(activity, 10), dp(activity, 7));
-        android.graphics.drawable.GradientDrawable rbg = new android.graphics.drawable.GradientDrawable();
-        rbg.setColor(Color.parseColor("#E6F1ED"));
-        rbg.setCornerRadius(dp(activity, 7));
-        resetBtn.setBackground(rbg);
-        resetBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                XingzhiScriptRuntime.Snapshot def = XingzhiScriptRuntime.clearImported(activity);
-                statusTv.setText("当前脚本：" + def.summary());
-                Toast.makeText(activity, "已恢复内置 " + def.version, Toast.LENGTH_SHORT).show();
-            }
-        });
-        LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f);
-        blp2.leftMargin = dp(activity, 8);
-        btnRow.addView(resetBtn, blp2);
-
-        box.addView(btnRow, rlp);
-        root.addView(box);
     }
 
     private static void restartApp(Activity activity) {

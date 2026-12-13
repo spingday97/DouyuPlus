@@ -9,13 +9,11 @@ import io.github.ysl_ovo.douyuplus.hooks.AiStrengthenHook;
 import io.github.ysl_ovo.douyuplus.hooks.AutoQualityHook;
 import io.github.ysl_ovo.douyuplus.hooks.DanmuCleanHook;
 import io.github.ysl_ovo.douyuplus.hooks.DanmuMergeHook;
-import io.github.ysl_ovo.douyuplus.hooks.DanmuSuffixHook;
 import io.github.ysl_ovo.douyuplus.hooks.DisableUpdateHook;
 import io.github.ysl_ovo.douyuplus.hooks.HomeTabHook;
 import io.github.ysl_ovo.douyuplus.hooks.PadModeHook;
 import io.github.ysl_ovo.douyuplus.hooks.PerformanceHook;
 import io.github.ysl_ovo.douyuplus.hooks.SettingsHook;
-import io.github.ysl_ovo.douyuplus.hooks.XingzhiHook;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedHelpers;
@@ -80,12 +78,10 @@ public class HookEntry implements IXposedHookLoadPackage {
         Thread lazyHookThread = new Thread(() -> {
             try {
                 if (DouyuPlusConfig.isAddOneNoCdEnabled()) AddOneHook.hook(lpparam);
-                if (DouyuPlusConfig.isDanmuSuffixEnabled()) DanmuSuffixHook.hook(lpparam);
                 if (DouyuPlusConfig.isDanmuCleanEnabled()) DanmuCleanHook.hook(lpparam);
                 if (DouyuPlusConfig.isDanmuMergeEnabled()) DanmuMergeHook.hook(lpparam);
                 if (DouyuPlusConfig.isAiStrengthenEnabled()) AiStrengthenHook.hook(lpparam);
                 AutoQualityHook.hook(lpparam);
-                if (DouyuPlusConfig.isXingzhiEnabled()) XingzhiHook.hook(lpparam);
                 if (DouyuPlusConfig.isDebugModeEnabled()) TestRunner.init(lpparam);
                 Log.i(TAG, "Lazy room/player hooks initialized");
             } catch (Throwable t) {
