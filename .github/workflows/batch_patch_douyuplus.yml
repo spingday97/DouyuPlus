@@ -1,0 +1,59 @@
+name: Batch Patch DouyuPlus
+on:
+  workflow_dispatch:
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply XingzhiRenderer seam fix
+        run: |
+          python3 - << 'PYEOF'
+          path = "DouyuPlus/app/src/main/java/io/github/ysl_ovo/douyuplus/hooks/XingzhiRenderer.java"
+          s = open(path, encoding="utf-8").read()
+          old = (
+              '            + "  vec3 nearEdge=restoreTile(block,q,tile,min(g,1.0),false);\\n"\n'
+              '            + "  vec3 diff=nearEdge-c;\\n"\n'
+              '            + "  float dy=dot(diff,luma);\\n"\n'
+              '            + "  float stroke=max(smoothstep(.075,.18,delta),smoothstep(.22,.33,abs(dy)));\\n"\n'
+              '            + "  float tint=adjust.z*(1.-smoothstep(.04,.16,delta))*smoothstep(.02,.12,peak(abs(diff-dy)));\\n"\n'
+              '            + "  nearEdge-=tint*(diff-dy);\\n"\n'
+              '            + "  c=mix(c,nearEdge,stroke*(preserve>0. ? .96 : .78)*(1.-extra*.22));\\n"\n'
+              '            + "  if(adjust.y<.6){\\n"\n'
+              '            + "    vec3 raw=restoreTile(block,q,tile,0.,false);\\n"\n'
+              '            + "    float denoise=adjust.z*(1.-smoothstep(.03,.12,delta));\\n"\n'
+              '            + "    c=mix(raw,c,mix(denoise,1.,adjust.y/.6));\\n"\n'
+              '            + "  }\\n"'
+          )
+          new = (
+              '            + "  float seamGuard=mix(min(g,1.6),min(g,1.0),smoothstep(.04,.14,delta));\\n"\n'
+              '            + "  vec3 nearEdge=restoreTile(block,q,tile,seamGuard,false);\\n"\n'
+              '            + "  vec3 diff=nearEdge-c;\\n"\n'
+              '            + "  float dy=dot(diff,luma);\\n"\n'
+              '            + "  float flatSeam=1.-smoothstep(.03,.10,delta);\\n"\n'
+              '            + "  float extremeLuma=max(1.-smoothstep(.08,.22,dot(c,luma)),smoothstep(.78,.92,dot(c,luma)));\\n"\n'
+              '            + "  float flatSuppress=flatSeam*extremeLuma;\\n"\n'
+              '            + "  float edgeSpike=smoothstep(.22,.33,abs(dy))*(1.-flatSuppress);\\n"\n'
+              '            + "  float stroke=max(smoothstep(.075,.18,delta),edgeSpike);\\n"\n'
+              '            + "  float tint=adjust.z*(1.-smoothstep(.04,.16,delta))*smoothstep(.02,.12,peak(abs(diff-dy)));\\n"\n'
+              '            + "  nearEdge-=tint*(diff-dy);\\n"\n'
+              '            + "  c=mix(c,nearEdge,stroke*(preserve>0. ? .96 : .78)*(1.-extra*.22));\\n"\n'
+              '            + "  if(adjust.y<.6){\\n"\n'
+              '            + "    vec3 raw=restoreTile(block,q,tile,0.,false);\\n"\n'
+              '            + "    float denoise=adjust.z*(1.-smoothstep(.03,.12,delta));\\n"\n'
+              '            + "    float keepClean=max(mix(denoise,1.,adjust.y/.6),flatSuppress);\\n"\n'
+              '            + "    c=mix(raw,c,keepClean);\\n"\n'
+              '            + "  }\\n"'
+          )
+          assert s.count(old) == 1, f"count={s.count(old)}"
+          open(path, "w", encoding="utf-8").write(s.replace(old, new, 1))
+          PYEOF
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "fix: suppress white/black tile seam bleed in dark and bright flat regions"
+          git push origin main
