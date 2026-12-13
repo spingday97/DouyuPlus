@@ -308,8 +308,10 @@ public class XingzhiHook {
         private volatile boolean collapsed = false;
         private volatile boolean detached = false;
         private volatile boolean paused = false;
+        private final Object slotLock = new Object();
         private volatile boolean copyInFlight = false;
         private volatile int glBusySlot = -1;
+        private volatile int pendingSlot = -1;
         private volatile boolean vsyncScheduled = false;
         private long lastPosCheckAt = 0L;
         private volatile boolean uiRestoredVisible = false;
@@ -454,8 +456,11 @@ public class XingzhiHook {
         void resumeCapture() {
             if (detached) return;
             paused = false;
-            copyInFlight = false;
-            glBusySlot = -1;
+            synchronized (slotLock) {
+                copyInFlight = false;
+                glBusySlot = -1;
+                pendingSlot = -1;
+            }
             if (coverView != null) coverView.setVisibility(View.VISIBLE);
             nextPollAt = 0;
             lastPosCheckAt = 0L;
@@ -1388,14 +1393,21 @@ public class XingzhiHook {
         }
 
         private void captureAndDraw() {
-            if (copyInFlight || trackedVideoView == null || detached) return;
+            if (trackedVideoView == null || detached) return;
             int vw = trackedVideoView.getWidth();
             int vh = trackedVideoView.getHeight();
             if (vw < 240 || vh < 135) return;
 
+            final int slot;
+            synchronized (slotLock) {
+                if (copyInFlight || (glBusySlot != -1 && pendingSlot != -1)) return;
+                int occupied = (glBusySlot != -1) ? glBusySlot : pendingSlot;
+                slot = (occupied == 0) ? 1 : 0;
+                copyInFlight = true;
+            }
+
             int targetW = vw;
             int targetH = vh;
-            // 按设置选择 1080p 或 2K 原生抓取，匹配原画流避免非整数双线性缩放产生接缝白线
             boolean use2k = DouyuPlusConfig.isXingzhiCapture2kEnabled();
             int longEdge = use2k ? 2560 : 1920;
             int shortEdge = use2k ? 1440 : 1080;
@@ -1406,7 +1418,6 @@ public class XingzhiHook {
                 targetH = shortEdge;
                 targetW = Math.max(1, Math.round((float) shortEdge * vw / vh));
             }
-            final int slot = (glBusySlot == 0) ? 1 : 0;
             if (capturePool[slot] == null || capturePool[slot].isRecycled()
                     || capturePool[slot].getWidth() != targetW || capturePool[slot].getHeight() != targetH) {
                 final Bitmap oldBmp = capturePool[slot];
@@ -1419,44 +1430,63 @@ public class XingzhiHook {
             }
 
             final Bitmap bmp = capturePool[slot];
-            copyInFlight = true;
 
             if (trackedVideoView instanceof SurfaceView) {
                 SurfaceView sv = (SurfaceView) trackedVideoView;
                 Surface surface = sv.getHolder() != null ? sv.getHolder().getSurface() : null;
                 if (surface == null || !surface.isValid()) {
-                    copyInFlight = false;
+                    synchronized (slotLock) { copyInFlight = false; }
                     return;
                 }
                 try {
                     PixelCopy.request(sv, bmp, copyResult -> {
-                        copyInFlight = false;
-                        if (copyResult == PixelCopy.SUCCESS && !detached && !paused && glBusySlot == -1) {
-                            glBusySlot = slot;
+                        boolean dispatch = false;
+                        synchronized (slotLock) {
+                            if (copyResult == PixelCopy.SUCCESS && !detached && !paused) {
+                                if (glBusySlot == -1) {
+                                    glBusySlot = slot;
+                                    dispatch = true;
+                                } else {
+                                    pendingSlot = slot;
+                                }
+                            }
+                            copyInFlight = false;
+                        }
+                        if (dispatch) {
                             glHandler.post(() -> renderCaptured(bmp, slot));
                         }
                     }, copyHandler);
                 } catch (Throwable t) {
-                    copyInFlight = false;
+                    synchronized (slotLock) { copyInFlight = false; }
                 }
             } else if (trackedVideoView instanceof TextureView) {
                 try {
                     TextureView tv = (TextureView) trackedVideoView;
                     if (!tv.isAvailable()) {
-                        copyInFlight = false;
+                        synchronized (slotLock) { copyInFlight = false; }
                         return;
                     }
                     tv.getBitmap(bmp);
-                    copyInFlight = false;
-                    if (glBusySlot == -1) {
-                        glBusySlot = slot;
+                    boolean dispatch = false;
+                    synchronized (slotLock) {
+                        if (!detached && !paused) {
+                            if (glBusySlot == -1) {
+                                glBusySlot = slot;
+                                dispatch = true;
+                            } else {
+                                pendingSlot = slot;
+                            }
+                        }
+                        copyInFlight = false;
+                    }
+                    if (dispatch) {
                         glHandler.post(() -> renderCaptured(bmp, slot));
                     }
                 } catch (Throwable t) {
-                    copyInFlight = false;
+                    synchronized (slotLock) { copyInFlight = false; }
                 }
             } else {
-                copyInFlight = false;
+                synchronized (slotLock) { copyInFlight = false; }
             }
         }
 
@@ -1467,7 +1497,29 @@ public class XingzhiHook {
                 XingzhiRenderer.DrawResult info = renderer.draw(bmp, cropX, cropY, cropW, cropH, tables, wantIds, detailMode, regions, sk, DouyuPlusConfig.isXingzhiEnhanceEnabled());
                 handleDrawResult(info);
             } finally {
-                if (glBusySlot == slot) glBusySlot = -1;
+                int nextSlot = -1;
+                Bitmap nextBmp = null;
+                synchronized (slotLock) {
+                    if (glBusySlot == slot) {
+                        if (pendingSlot != -1 && !detached && !paused) {
+                            nextSlot = pendingSlot;
+                            pendingSlot = -1;
+                            glBusySlot = nextSlot;
+                            nextBmp = capturePool[nextSlot];
+                        } else {
+                            glBusySlot = -1;
+                        }
+                    }
+                }
+                if (nextSlot != -1 && nextBmp != null && !nextBmp.isRecycled()) {
+                    final int ns = nextSlot;
+                    final Bitmap nb = nextBmp;
+                    glHandler.post(() -> renderCaptured(nb, ns));
+                } else if (nextSlot != -1) {
+                    synchronized (slotLock) {
+                        if (glBusySlot == nextSlot) glBusySlot = -1;
+                    }
+                }
             }
         }
 
