@@ -133,7 +133,7 @@ public class XingzhiRenderer {
             + "  }else{\n"
             + "    vec2 lo=ceil(base+vec2(guard));\n"
             + "    vec2 hi=max(lo,floor(base+tile-vec2(1.+guard)));\n"
-            + "    c=permute(sampleTileBicubic(at,lo,hi),inv);\n"
+            + "    c=permute(sampleTileBilinear(at,lo,hi),inv);\n"
             + "  }\n"
             + "  if(filterEdge&&adjust.z>0.){\n"
             + "    float deep=min(guard+1.6,0.4*min(tile.x,tile.y));\n"
@@ -256,7 +256,7 @@ public class XingzhiRenderer {
             + "  vec3 e=texelFetch(frame,p,0).rgb;\n"
             + "  float ye0=dot(e,vec3(0.2126,0.7152,0.0722));\n"
             + "  float sat0=peak3(e)-min(min(e.r,e.g),e.b);\n"
-            + "  if(dim.x<1600&&ye0>0.01&&ye0<0.85&&sat0<0.35){\n"
+            + "  if(dim.x<1600&&ye0>0.01&&ye0<0.45&&sat0<0.35){\n"
             + "    vec3 u5=texelFetch(frame,clamp(p+ivec2(0,-5),ivec2(0),dim-1),0).rgb;\n"
             + "    vec3 d5=texelFetch(frame,clamp(p+ivec2(0,5),ivec2(0),dim-1),0).rgb;\n"
             + "    vec3 l5=texelFetch(frame,clamp(p+ivec2(-5,0),ivec2(0),dim-1),0).rgb;\n"
@@ -401,6 +401,7 @@ public class XingzhiRenderer {
     private final ByteBuffer markerBuf = ByteBuffer.allocateDirect(80 * 4).order(ByteOrder.nativeOrder());
     private final byte[] rowBytes = new byte[80 * 4];
     private final int[] rowUnsigned = new int[80 * 4];
+    private int[] markerRows = null;
     private String uploadedTableId = null;
     private float activeInset = 2.5f;
     private final XingzhiScriptRuntime.JsMarkerEngine jsMarkerEngine = new XingzhiScriptRuntime.JsMarkerEngine();
@@ -540,21 +541,28 @@ public class XingzhiRenderer {
         final int py0 = Math.max(0, Math.min(maxY, (int) Math.floor(ay + ah * (0.5f - 0.19f) * inv45)));
         final int py1 = Math.max(0, Math.min(maxY, (int) Math.floor(ay + ah * 0.5f * inv45)));
         final int py2 = Math.max(0, Math.min(maxY, (int) Math.floor(ay + ah * (0.5f + 0.19f) * inv45)));
+        if (markerRows == null || markerRows.length < bw * 3) {
+            markerRows = new int[bw * 3];
+        }
+        source.getPixels(markerRows, 0, bw, 0, py0, bw, 1);
+        source.getPixels(markerRows, bw, bw, 0, py1, bw, 1);
+        source.getPixels(markerRows, bw * 2, bw, 0, py2, bw, 1);
+        final int off1 = bw, off2 = bw * 2;
         for (int x = 0; x < 80; x++) {
             float fx = x + 0.5f;
             int px0 = Math.max(0, Math.min(maxX, (int) Math.floor(ax + aw * (fx - 0.19f) * inv80)));
             int px1 = Math.max(0, Math.min(maxX, (int) Math.floor(ax + aw * fx * inv80)));
             int px2 = Math.max(0, Math.min(maxX, (int) Math.floor(ax + aw * (fx + 0.19f) * inv80)));
             int r = 0, g = 0, b = 0, c;
-            c = source.getPixel(px0, py0); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
-            c = source.getPixel(px1, py0); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
-            c = source.getPixel(px2, py0); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
-            c = source.getPixel(px0, py1); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
-            c = source.getPixel(px1, py1); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
-            c = source.getPixel(px2, py1); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
-            c = source.getPixel(px0, py2); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
-            c = source.getPixel(px1, py2); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
-            c = source.getPixel(px2, py2); r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = markerRows[px0]; r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = markerRows[px1]; r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = markerRows[px2]; r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = markerRows[off1 + px0]; r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = markerRows[off1 + px1]; r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = markerRows[off1 + px2]; r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = markerRows[off2 + px0]; r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = markerRows[off2 + px1]; r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
+            c = markerRows[off2 + px2]; r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF;
             int idx = x * 4;
             rowBytes[idx] = (byte) ((r + 4) / 9);
             rowBytes[idx + 1] = (byte) ((g + 4) / 9);
@@ -788,7 +796,7 @@ public class XingzhiRenderer {
             int surfW = Math.max(1, dims[0]);
             int surfH = Math.max(1, dims[1]);
 
-            boolean usePost = postProg != null && restoreTex != 0;
+            boolean usePost = postProg != null && restoreTex != 0 && (enhance || surfW < 1600);
             if (usePost) {
                 ensureRestoreTex(surfW, surfH);
                 GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
